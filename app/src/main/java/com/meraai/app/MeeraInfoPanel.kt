@@ -123,9 +123,9 @@ object MeeraInfoPanel {
 
             val models = listOf(
                 "gemini-flash-lite-latest" to true,
+                "gemini-3.5-flash-lite" to true,
                 "gemini-3.5-flash" to true,
-                "gemini-2.5-flash" to true,
-                "gemini-3.8-flash" to true,
+                "gemini-flash-lite-latest" to true,
                 "gemini-flash-lite-latest" to false
             )
 
@@ -134,6 +134,7 @@ object MeeraInfoPanel {
             var usedModel = ""
             var isGrounded = false
             var lastErr = ""
+            var hit429 = 0
 
             for ((model, useSearchTool) in models) {
                 try {
@@ -153,10 +154,15 @@ object MeeraInfoPanel {
                         .post(body.toString().toRequestBody("application/json".toMediaType()))
                         .build()
 
+                    var needBackoffMs = 0L
                     http.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {
                             lastErr = "HTTP ${resp.code}"
                             MeeraDebugLog.log("INFO_SEARCH", "$model (search=$useSearchTool) -> $lastErr")
+                            if (resp.code == 429 || resp.code == 503) {
+                                hit429++
+                                needBackoffMs = if (hit429 == 1) 1800L else 2600L
+                            }
                             return@use
                         }
                         val root = JSONObject(resp.body!!.string())
@@ -190,6 +196,9 @@ object MeeraInfoPanel {
                         }
                     }
                     if (rawText.isNotBlank()) break
+                    if (needBackoffMs > 0L) {
+                        try { Thread.sleep(needBackoffMs) } catch (_: Exception) {}
+                    }
                 } catch (e: Exception) {
                     lastErr = e.message ?: "error"
                     MeeraDebugLog.log("INFO_SEARCH", "$model failed: $lastErr")

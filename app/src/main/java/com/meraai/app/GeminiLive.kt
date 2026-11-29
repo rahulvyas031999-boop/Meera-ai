@@ -126,7 +126,12 @@ class GeminiLive(private val http: OkHttpClient, private val ev: Events) {
         val gen = ++socketGen
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$cKey"
         val setup = buildSetup()
-        try { ws?.cancel() } catch (_: Exception) {}
+        val oldWs = ws
+        ws = null
+        if (oldWs != null) {
+            try { oldWs.close(1000, "reconnect") } catch (_: Exception) {}
+            try { oldWs.cancel() } catch (_: Exception) {}
+        }
         ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (gen != socketGen || closedByUs) return
@@ -175,16 +180,22 @@ class GeminiLive(private val http: OkHttpClient, private val ev: Events) {
         if (dropStartAt == 0L) dropStartAt = now
         reconnecting = true
         dropAttempts++
+        // socketGen++ पहले बढ़ाएँ ताकि पुराने ws.cancel() से आने वाला 'Socket is closed' दोबारा handleDrop न चलाए
+        socketGen++
         val isCollision = msg.contains("1008") || msg.contains("already connected", ignoreCase = true)
         if (isCollision || dropAttempts >= 2) resumeHandle = null
-        try { ws?.cancel() } catch (_: Exception) {}
+        val staleWs = ws
         ws = null
+        if (staleWs != null) {
+            try { staleWs.close(1000, "drop_cleanup") } catch (_: Exception) {}
+            try { staleWs.cancel() } catch (_: Exception) {}
+        }
         ev.onReconnecting(dropAttempts)
         val waitMs = when {
             !networkUp -> 1500L
-            isCollision -> 600L
-            dropAttempts <= 2 -> 800L
-            dropAttempts <= 5 -> 1800L
+            isCollision -> 1400L
+            dropAttempts == 1 -> 1100L
+            dropAttempts <= 4 -> 1800L
             else -> 3000L
         }
         MeeraDebugLog.log("LIVE", "कनेक्शन टूटा ($msg); कोशिश $dropAttempts, $waitMs ms बाद")
