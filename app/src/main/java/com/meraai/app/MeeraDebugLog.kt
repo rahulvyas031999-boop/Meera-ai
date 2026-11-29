@@ -26,7 +26,7 @@ object MeeraDebugLog {
         .replace(Regex("gh[pousr]_[A-Za-z0-9_]+"), "ghp_***MASKED***")
         .replace(Regex("github_pat_[A-Za-z0-9_]+"), "github_pat_***MASKED***")
         .replace(Regex("AIza[0-9A-Za-z_-]{20,}"), "AIza***MASKED***")
-        .replace(Regex("Bearer\s+[A-Za-z0-9._-]+"), "Bearer ***MASKED***")
+        .replace(Regex("Bearer\\s+[A-Za-z0-9._-]+"), "Bearer ***MASKED***")
 
     fun log(tag: String, msg: String) {
         if (tag == "WAKE" && (msg.startsWith("peak score 0.0") || msg.startsWith("peak score 0.1"))) return
