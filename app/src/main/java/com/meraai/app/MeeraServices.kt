@@ -941,7 +941,7 @@ class MeeraAccessibilityService : AccessibilityService() {
             if (clickByText(lbl)) return true
         }
         if (Build.VERSION.SDK_INT >= 30 && editNode != null) {
-            if (editNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return true
+            if (editNode?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return true
         }
         // Fallback: right-side send/arrow icon on the same horizontal row as the input box
         if (editNode != null) {
