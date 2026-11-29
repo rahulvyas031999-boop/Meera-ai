@@ -411,7 +411,7 @@ $permSummary
 """.trimIndent()
 
         val summaries = if (ctx != null) MeeraMemoryManager.getRecentSummaries(ctx, 3) else emptyList()
-        val vaultPart = if (ctx != null) MeeraFileVault.getVaultSummaryForPrompt(ctx) + MeeraDailyTasks.getTasksSummaryForPrompt(ctx) else ""
+        val vaultPart = if (ctx != null) MeeraFileVault.getVaultSummaryForPrompt(ctx) + MeeraDailyTasks.getTasksSummaryForPrompt(ctx) + MeeraTaskOrchestrator.getRecentReceiptsForPrompt() else ""
         val summaryPart = if (summaries.isNotEmpty()) {
             "\n[RECENT DAILY SUMMARIES]:\n" + summaries.joinToString("\n") { "- $it" }
         } else ""
@@ -466,7 +466,8 @@ $systemArchitectureBlock
      * TIER 2 — SERIAL SCREEN QUEUE (`dispatch_ui_task`): Use ONLY for long multi-step or multi-app screen workflows (e.g. "YouTube video kholo, scroll karke comment karo, phir WhatsApp pe message bhejo"). Call `dispatch_ui_task` directly (NEVER call `set_mission_plan` separately when using `dispatch_ui_task`). Tasks run strictly one-by-one in FIFO order on screen while YOU stay 100% free to chat naturally!
      * TIER 3 — PARALLEL BACKGROUND POOL (`dispatch_background_task`): For thinking, writing, story ideas, message drafting, research, coding, Hydrogen, Colab, or Termux. Up to 4 workers run in PARALLEL without touching the screen.
      * COMBINED REQUESTS: If Rahul gives a screen task AND a thinking task together (e.g. "YouTube pe comment karo aur ek story idea banao"), dispatch BOTH in the same turn, confirm in 1 warm line, and keep chatting!
-     * NEVER falsely claim a screen task succeeded unless the tool/worker explicitly returned `VERIFIED_SUCCESS` or `success=true`. Use `get_worker_queue_status` for status and `cancel_background_tasks` to stop.
+     * DIRECT OVERRIDE ("तुम खुद करो"): If Rahul explicitly tells YOU to do a task yourself directly (e.g., "तुम खुद करो", "वर्कर को मत दो", "डायरेक्ट करो", "खुद जाकर करो"), DO NOT call `dispatch_ui_task`—execute the steps directly yourself using `set_mission_plan` and live tools!
+     * VERIFIED WORKER ACCOUNTABILITY: Always check `[LIVE WORKER LEDGER — SHARED EXECUTION MEMORY]` and worker `[PROOF]` traces. NEVER blindly repeat a worker's claim if `success=false` or any required step shows `FAILED`/`PARTIAL`—report the exact truth honestly. Use `get_worker_queue_status` for live status and `cancel_background_tasks` to stop.
    - LONG TASKS (DIRECT STEP-BY-STEP PLANNING, SELF-REFLECTION & ERROR RECOVERY):
    - If the user's request has 2 or more steps or apps, FIRST call `set_mission_plan` with clear numbered steps, then execute them one by one.
    - After each step is genuinely verified on the NEW SCREEN, call `mark_step_done`.

@@ -92,20 +92,36 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             appendChatLog("model", fullOut)
             _ui.update { it.copy(lastToolStatus = "🤖 $roleTitle") }
         }
+        MeeraTaskOrchestrator.onTaskProgress = { title, statusNote ->
+            _ui.update { it.copy(lastToolStatus = "⏳ $title: $statusNote") }
+            if (active && prefs.mode == Mode.LIVE && live?.ready == true && st != VState.USER_SPEAKING) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    live?.sendClientText(
+                        "[LIVE WORKER STATUS UPDATE (FYI only, do not interrupt Rahul): $title -> $statusNote]",
+                        turnComplete = false
+                    )
+                }
+            }
+        }
         MeeraTaskOrchestrator.onTaskUpdate = { title, ok, summary ->
+            val spokenSummary = summary.substringBefore("\n[PROOF]").trim().ifBlank { summary }
             val badge = if (ok) "✅ $title" else "⚠️ $title"
             _ui.update { it.copy(lastToolStatus = badge) }
             appendChatLog("model", "$badge\n$summary")
+            synchronized(history) {
+                history.add("model" to "$badge: $spokenSummary")
+                while (history.size > 40) history.removeAt(0)
+            }
             if (active) {
                 viewModelScope.launch(Dispatchers.IO) {
                     if (prefs.mode == Mode.LIVE && live?.ready == true && st != VState.USER_SPEAKING) {
                         live?.sendClientText(
-                            "[BACKGROUND WORKER COMPLETED: $title | success=$ok | summary=$summary]. Briefly and naturally inform Rahul in 1 short sentence.",
+                            "[BACKGROUND WORKER RECEIPT: $title | success=$ok | $summary]. Cross-check the [PROOF] trace and final_screen before answering: if success=false or a required step failed/partial, report honestly what happened instead of claiming 100% done. Inform Rahul naturally in 1-2 short sentences.",
                             turnComplete = true
                         )
                     } else if (prefs.mode == Mode.MODULAR && st == VState.LISTENING && player?.busy != true && !turnOpen()) {
                         try {
-                            val pcm = rest.tts(summary, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
+                            val pcm = rest.tts(spokenSummary, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
                             setState(VState.ASSISTANT_SPEAKING)
                             player?.enqueue(pcm)
                         } catch (_: Exception) {}

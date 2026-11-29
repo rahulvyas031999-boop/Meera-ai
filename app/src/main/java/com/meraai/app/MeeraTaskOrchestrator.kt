@@ -46,6 +46,60 @@ object MeeraTaskOrchestrator {
 
     /** Callback into VoiceViewModel so Meera can proactively report completion without blocking */
     @Volatile var onTaskUpdate: ((title: String, ok: Boolean, summary: String) -> Unit)? = null
+    /** Live mid-task progress/recovery callback so Meera knows what the UI Worker is doing in real time */
+    @Volatile var onTaskProgress: ((title: String, statusNote: String) -> Unit)? = null
+
+    private val recentReceipts = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    private fun recordWorkerReceipt(
+        ctx: Context,
+        title: String,
+        ok: Boolean,
+        summary: String,
+        stepTrace: List<String>,
+        finalScreenProof: String = ""
+    ): String {
+        val ts = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date())
+        val statusTag = if (ok) "VERIFIED_OK" else "FAILED_OR_PARTIAL"
+        val traceStr = if (stepTrace.isEmpty()) "none" else stepTrace.takeLast(6).joinToString(" -> ")
+        val screenShort = finalScreenProof.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .take(4)
+            .joinToString(" | ")
+            .take(180)
+        val receiptLine = "[$ts][$statusTag] $title | Result: ${summary.take(110)} | Steps: $traceStr" +
+            if (screenShort.isNotBlank()) " | Screen: $screenShort" else ""
+        recentReceipts.add(0, receiptLine)
+        while (recentReceipts.size > 6) recentReceipts.removeAt(recentReceipts.lastIndex)
+        try {
+            MeeraMemoryManager.upsertMemory(
+                ctx.applicationContext,
+                "वर्कर रिपोर्ट ($ts, $statusTag): $title -> ${summary.take(130)} [Steps: ${traceStr.take(100)}]",
+                category = "worker_log",
+                importance = 1
+            )
+        } catch (_: Exception) {}
+        return buildString {
+            append(summary.trim())
+            append("\n[PROOF] status=").append(statusTag)
+            append(" | steps=").append(traceStr)
+            if (screenShort.isNotBlank()) append(" | final_screen=").append(screenShort)
+        }
+    }
+
+    fun getRecentReceiptsForPrompt(): String {
+        val running = currentUiGoal.trim()
+        if (running.isBlank() && recentReceipts.isEmpty()) return ""
+        val sb = StringBuilder("\n[LIVE WORKER LEDGER — SHARED EXECUTION MEMORY]:\n")
+        if (running.isNotBlank()) {
+            sb.append("- CURRENTLY RUNNING UI WORKER: ").append(running).append("\n")
+        }
+        recentReceipts.take(4).forEach { r ->
+            sb.append("- ").append(r).append("\n")
+        }
+        return sb.toString().trimEnd()
+    }
 
     private val workerHttp = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -135,7 +189,8 @@ object MeeraTaskOrchestrator {
                     }
                     val ok = result.rawDataForAi.startsWith("VERIFIED_SUCCESS") || result.rawDataForAi.startsWith("SUCCESS")
                     val report = result.spokenReply.ifBlank { if (ok) "'$title' पूरा हो गया है और Chat टैब में सेव है।" else "'$title' में दिक्कत आई।" }
-                    onTaskUpdate?.invoke(title, ok, report)
+                    val receipt = recordWorkerReceipt(app, title, ok, report, listOf("$kind:${if (ok) "OK" else "FAILED"}"))
+                    onTaskUpdate?.invoke(title, ok, receipt)
                 } catch (e: CancellationException) {
                     MeeraDebugLog.log("ORCH", "Parallel job #$jid cancelled")
                     throw e
@@ -227,9 +282,11 @@ object MeeraTaskOrchestrator {
             if (!isMultiStep) {
                 val direct = MeeraTools.tryDirectVoiceCommand(ctx, job.goal)
                 if (direct.executed && (direct.rawDataForAi.startsWith("VERIFIED_SUCCESS") || direct.rawDataForAi.startsWith("SUCCESS"))) {
+                    val proofScr = try { svc.readScreenElements(20) } catch (_: Exception) { "" }
                     if (job.returnToDashboard) returnToMeeraDashboard(ctx)
+                    val receipt = recordWorkerReceipt(ctx, job.goal.take(48), true, direct.spokenReply, listOf("direct_fast_path:OK"), proofScr)
                     MeeraBackgroundMonitor.completeTask(bgId, true, "100% पूरा: ${direct.spokenReply}")
-                    onTaskUpdate?.invoke(job.goal.take(40), true, direct.spokenReply)
+                    onTaskUpdate?.invoke(job.goal.take(40), true, receipt)
                     return
                 }
             }
@@ -270,6 +327,7 @@ object MeeraTaskOrchestrator {
             var consecutiveFailures = 0
             var lastReflection = "UI Worker started with shared Meera memory."
             var finalSummary = ""
+            val stepTrace = mutableListOf<String>()
             val maxTurns = 14
 
             while (stepIdx < maxTurns) {
@@ -342,24 +400,35 @@ object MeeraTaskOrchestrator {
                 }
 
                 if (isHardFail) {
+                    stepTrace.add("${decision.first}:FAILED")
                     consecutiveFailures++
                     lastReflection = "Step ${decision.first} failed: ${res.rawDataForAi.take(220)}"
                     if (consecutiveFailures == 2) {
+                        onTaskProgress?.invoke(job.goal.take(36), "स्टेप $stepIdx (${decision.first}) पर अटकाव, ऑटो-रिकवरी चल रही है")
                         val hint = decision.second.optString("text", decision.second.optString("target_or_text", ""))
                         val rec = MeeraTools.executeFunctionCall(ctx, "recover_stuck_step", JSONObject().put("target_text", hint))
                         lastReflection = "Recovery: ${rec.rawDataForAi.take(180)}"
-                        if (rec.rawDataForAi.startsWith("VERIFIED_SUCCESS")) consecutiveFailures = 0
+                        if (rec.rawDataForAi.startsWith("VERIFIED_SUCCESS")) {
+                            stepTrace.add("recover_stuck_step:OK")
+                            consecutiveFailures = 0
+                        }
                     }
                     if (consecutiveFailures >= 3) {
+                        val proofScr = try { svc.readScreenElements(20) } catch (_: Exception) { "" }
                         MeeraMission.clear(ctx)
+                        val failNote = "'${job.goal}' स्टेप $stepIdx (${decision.first}) पर अटक गया, एक बार स्क्रीन देख लीजिए।"
+                        val receipt = recordWorkerReceipt(ctx, job.goal.take(48), false, failNote, stepTrace, proofScr)
                         MeeraBackgroundMonitor.completeTask(bgId, false, "स्टेप $stepIdx पर अटक गया")
-                        onTaskUpdate?.invoke(job.goal.take(40), false, "'${job.goal}' स्टेप $stepIdx पर अटक गया, एक बार स्क्रीन देख लीजिए।")
+                        onTaskUpdate?.invoke(job.goal.take(40), false, receipt)
                         return
                     }
                 } else if (isPartial) {
+                    stepTrace.add("${decision.first}:PARTIAL")
                     consecutiveFailures = 0
                     lastReflection = "Step $stepIdx (${decision.first}) partial: ${res.rawDataForAi.take(220)}"
+                    onTaskProgress?.invoke(job.goal.take(36), "स्टेप $stepIdx आंशिक हुआ (${decision.first}), अगला स्टेप जारी है")
                 } else {
+                    stepTrace.add("${decision.first}:OK")
                     consecutiveFailures = 0
                     MeeraMission.markDone(stepIdx.coerceAtMost(plan.size))
                     lastReflection = "Step $stepIdx (${decision.first}) succeeded."
@@ -367,20 +436,23 @@ object MeeraTaskOrchestrator {
                 svc.waitForScreenSettle(1000L)
             }
 
+            val finalProofScreen = try { svc.readScreenElements(20) } catch (_: Exception) { "" }
             if (job.returnToDashboard) returnToMeeraDashboard(ctx)
             MeeraMission.clear(ctx)
             if (goalAchieved) {
                 val doneMsg = finalSummary.ifBlank { "'${job.goal}' पूरा हो गया है!" }
+                val receipt = recordWorkerReceipt(ctx, job.goal.take(48), true, doneMsg, stepTrace, finalProofScreen)
                 MeeraBackgroundMonitor.completeTask(bgId, true, "100% पूरा: $doneMsg")
-                onTaskUpdate?.invoke(job.goal.take(40), true, doneMsg)
+                onTaskUpdate?.invoke(job.goal.take(40), true, receipt)
             } else {
                 val failMsg = if (executedSteps == 0) {
                     "AI मॉडल व्यस्त होने के कारण '${job.goal}' शुरू नहीं हो पाया। कृपया कुछ सेकंड बाद दोबारा बोलें।"
                 } else {
                     "'${job.goal}' $executedSteps स्टेप्स के बाद अधूरा रह गया—एक बार स्क्रीन देख लीजिए।"
                 }
+                val receipt = recordWorkerReceipt(ctx, job.goal.take(48), false, failMsg, stepTrace, finalProofScreen)
                 MeeraBackgroundMonitor.completeTask(bgId, false, failMsg)
-                onTaskUpdate?.invoke(job.goal.take(40), false, failMsg)
+                onTaskUpdate?.invoke(job.goal.take(40), false, receipt)
             }
         } catch (e: CancellationException) {
             MeeraMission.clear()
