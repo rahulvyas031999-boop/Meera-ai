@@ -651,6 +651,9 @@ class MeeraAccessibilityService : AccessibilityService() {
             val beforeSig = getScreenSignature()
             if (homeTab != null && performClickOnNode(homeTab)) {
                 waitForScreenSettle(900L)
+                if (!wantSearchReady && hasFloatingMiniplayer()) {
+                    dismissBlockingPopup()
+                }
                 val afterHomeSig = getScreenSignature()
                 if (afterHomeSig != beforeSig) return "REACHED_HOME_VIA_TAB (step $step)"
             }
@@ -742,17 +745,30 @@ class MeeraAccessibilityService : AccessibilityService() {
         return false
     }
 
-    /** Verified YouTube First Video Clicker: Polls until search results load, skips Shorts/Ads, clicks real video */
-    fun clickFirstYoutubeVideoVerified(timeoutMs: Long = 6500L): Boolean {
+    /** Verified YouTube First Video Clicker: Polls until search results load, skips Shorts/Ads/Mix, prefers title matching queryHint */
+    fun clickFirstYoutubeVideoVerified(timeoutMs: Long = 6500L, queryHint: String = ""): Boolean {
+        val tokens = queryHint.lowercase()
+            .split(Regex("[^a-z0-9\u0900-\u097F]+"))
+            .filter { it.length >= 3 }
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             val root = rootInActiveWindow
             if (root != null) {
                 val candidates = ArrayList<AccessibilityNodeInfo>()
                 collectVideoCandidates(root, candidates)
-                for (node in candidates) {
-                    if (performClickOnNode(node)) {
-                        return true
+                if (candidates.isNotEmpty()) {
+                    val ordered = if (tokens.isNotEmpty()) {
+                        candidates.sortedByDescending { node ->
+                            val label = "${node.text ?: ""} ${node.contentDescription ?: ""}".lowercase()
+                            tokens.count { tok -> label.contains(tok) }
+                        }
+                    } else {
+                        candidates
+                    }
+                    for (node in ordered) {
+                        if (performClickOnNode(node)) {
+                            return true
+                        }
                     }
                 }
             }
@@ -1072,28 +1088,44 @@ class MeeraAccessibilityService : AccessibilityService() {
     }
 
     private fun tapInputPlaceholderIfPresent(root: AccessibilityNodeInfo): Boolean {
+        val dm = resources.displayMetrics
         val hints = listOf(
             "add a comment", "add comment", "write a comment", "leave a comment",
             "add a reply", "write a reply", "type a message", "write a message",
             "कमेंट जोड़ें", "टिप्पणी जोड़ें", "मैसेज लिखें"
         )
+        val idHints = listOf("comment_box", "comment_composer", "add_comment", "reply_box", "composer_input")
         val matches = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+        val bottomBarFallback = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+
         fun walk(n: AccessibilityNodeInfo?) {
             if (n == null) return
             if (n.isVisibleToUser) {
-                val combined = "${n.text ?: ""} ${n.contentDescription ?: ""}".trim().lowercase()
-                if (combined.length in 4..60 && hints.any { combined.contains(it) }) {
-                    val r = Rect()
-                    n.getBoundsInScreen(r)
-                    if (r.width() > 80 && r.height() > 20) {
-                        matches.add(n to r)
-                    }
+                val hintStr = if (Build.VERSION.SDK_INT >= 26) n.hintText?.toString().orEmpty() else ""
+                val viewId = n.viewIdResourceName?.lowercase().orEmpty()
+                val combined = "${n.text ?: ""} ${n.contentDescription ?: ""} $hintStr".trim().lowercase()
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                val validBox = r.width() > 80 && r.height() in 24..220
+
+                if (validBox && ((combined.length in 3..80 && hints.any { combined.contains(it) }) || idHints.any { viewId.contains(it) })) {
+                    matches.add(n to r)
+                } else if (
+                    r.top > (dm.heightPixels * 0.84f).toInt() &&
+                    r.width() > (dm.widthPixels * 0.42f).toInt() &&
+                    r.height() in 48..190 &&
+                    (n.isClickable || (n.parent?.isClickable == true))
+                ) {
+                    val isNav = combined.contains("home") || combined.contains("shorts") ||
+                        combined.contains("subscriptions") || combined.contains("you")
+                    if (!isNav) bottomBarFallback.add(n to r)
                 }
             }
             for (i in 0 until n.childCount) walk(n.getChild(i))
         }
         walk(root)
-        val best = matches.maxByOrNull { it.second.bottom } ?: return false
+
+        val best = matches.maxByOrNull { it.second.bottom } ?: bottomBarFallback.maxByOrNull { it.second.bottom } ?: return false
         if (performClickOnNode(best.first)) return true
         return tapCoordinates(best.second.exactCenterX(), best.second.exactCenterY())
     }

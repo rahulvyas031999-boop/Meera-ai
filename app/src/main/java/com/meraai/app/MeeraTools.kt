@@ -2206,16 +2206,33 @@ object MeeraTools {
                 }
             }
 
-            val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+            // Clean-Slate Reset: If YouTube is currently on an old Watch/Comments screen, dismiss it first
+            if (svc != null && alreadyOnYouTube) {
+                val preScr = svc.readScreenElements(45).lowercase()
+                if (preScr.contains("drag") || preScr.contains("add a comment") || preScr.contains("comments")) {
+                    svc.performSystemAction("back")
+                    Thread.sleep(500)
+                }
+                if (svc.hasFloatingMiniplayer()) {
+                    svc.dismissBlockingPopup()
+                }
+            }
+
+            // Use ACTION_VIEW results URL + CLEAR_TOP so YouTube replaces any stale watch/comment state cleanly
+            val resultsUri = Uri.parse("https://www.youtube.com/results?search_query=$encoded")
+            val viewIntent = Intent(Intent.ACTION_VIEW, resultsUri).apply {
                 setPackage("com.google.android.youtube")
-                putExtra("query", cleanQuery)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
             try {
-                ctx.startActivity(searchIntent)
+                ctx.startActivity(viewIntent)
             } catch (_: Exception) {
-                val uri = Uri.parse("https://www.youtube.com/results?search_query=$encoded")
-                ctx.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                val fallbackIntent = Intent(Intent.ACTION_SEARCH).apply {
+                    setPackage("com.google.android.youtube")
+                    putExtra("query", cleanQuery)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+                ctx.startActivity(fallbackIntent)
             }
 
             if (autoPlay) {
@@ -2226,9 +2243,16 @@ object MeeraTools {
                         "PARTIAL_NO_A11Y: YouTube search opened for '$cleanQuery', but Accessibility is OFF so could not click video."
                     )
                 }
-                // Wait 1.8s for YouTube search results activity to open, then synchronously poll & click!
-                Thread.sleep(1800)
-                val clicked = svc.clickFirstYoutubeVideoVerified(6500L)
+                // Wait for fresh YouTube search results (and ensure old comment sheet / Drag handle is NOT still covering screen)
+                Thread.sleep(1700)
+                val postLaunchScr = svc.readScreenElements(45).lowercase()
+                if (postLaunchScr.contains("[button] drag") || (postLaunchScr.contains("comments") && !postLaunchScr.contains("filter"))) {
+                    svc.performSystemAction("back")
+                    Thread.sleep(600)
+                    try { ctx.startActivity(viewIntent) } catch (_: Exception) {}
+                    Thread.sleep(1600)
+                }
+                val clicked = svc.clickFirstYoutubeVideoVerified(6500L, cleanQuery)
                 if (clicked) {
                     if (comment.isNotBlank()) {
                         Thread.sleep(2200)
