@@ -778,7 +778,10 @@ class MeeraAccessibilityService : AccessibilityService() {
             val low = combined.lowercase()
 
             val isAdOrShort = low.contains("shorts") || low.contains("sponsored") ||
-                low.startsWith("search") || low.contains("filter") || viewId.contains("reel") || viewId.contains("chip")
+                low.contains("mix -") || low.contains("my mix") || low.contains("playlist") ||
+                low.contains("ad ·") || low.contains("visit advertiser") || low.contains("install") ||
+                low.startsWith("search") || low.contains("filter") ||
+                viewId.contains("reel") || viewId.contains("chip") || viewId.contains("miniplayer")
 
             val hasVideoIndicators = (combined.length >= 12 && (
                 low.contains("minutes") || low.contains("seconds") || low.contains("views") ||
@@ -960,18 +963,178 @@ class MeeraAccessibilityService : AccessibilityService() {
     }
 
     fun inputText(text: String, autoSend: Boolean = true): Boolean {
+        val status = inputTextDetailed(text, autoSend)
+        return status != "FAILED"
+    }
+
+    /**
+     * Universal Two-Stage Input & Verified Send (YouTube, Instagram, WhatsApp, Telegram, Gmail, etc.):
+     * - Returns "SENT_VERIFIED" when text was typed AND send succeeded (input box cleared/closed).
+     * - Returns "TYPED_ONLY" when text is in the input box (autoSend=false OR send not confirmed).
+     * - Returns "FAILED" when no editable input box could be opened or filled.
+     */
+    fun inputTextDetailed(text: String, autoSend: Boolean = true): String {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) return "FAILED"
+
+        var root = rootInActiveWindow ?: return "FAILED"
+        var editNode = findWhatsAppOrGenericEditable(root)
+
+        // Stage 1: Universal two-stage input (auto-taps "Add a comment..." / placeholder, waits for EditText)
+        if (editNode == null) {
+            if (tapInputPlaceholderIfPresent(root)) {
+                for (attempt in 1..3) {
+                    try { Thread.sleep(450) } catch (_: Exception) {}
+                    root = rootInActiveWindow ?: break
+                    editNode = findWhatsAppOrGenericEditable(root)
+                    if (editNode != null) break
+                }
+            }
+        }
+        if (editNode == null) return "FAILED"
+
+        try { editNode.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Exception) {}
+        try { editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS) } catch (_: Exception) {}
+        try { Thread.sleep(180) } catch (_: Exception) {}
+
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, cleanText)
+        }
+        var typed = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+
+        // Fallback: Clipboard paste if app rejects ACTION_SET_TEXT
+        if (!typed) {
+            try {
+                val cm = applicationContext.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("meera_input", cleanText))
+                typed = editNode.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            } catch (_: Exception) {}
+        }
+        if (!typed) return "FAILED"
+
+        if (!autoSend) return "TYPED_ONLY"
+
+        val editRect = Rect()
+        editNode.getBoundsInScreen(editRect)
+        try { Thread.sleep(480) } catch (_: Exception) {}
+
+        val probe = cleanText.take(10).lowercase()
+        for (sendAttempt in 1..2) {
+            val clicked = clickSendNearEditable(editRect) ||
+                triggerUniversalSend(editNode) ||
+                clickWhatsAppSendButton()
+
+            if (!clicked && Build.VERSION.SDK_INT >= 30) {
+                try {
+                    editNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                } catch (_: Exception) {}
+            }
+
+            try { Thread.sleep(750) } catch (_: Exception) {}
+            val afterRoot = rootInActiveWindow
+            val afterEdit = afterRoot?.let { findWhatsAppOrGenericEditable(it) }
+            if (afterEdit == null || isNodeClearedOfProbe(afterEdit, probe)) {
+                return "SENT_VERIFIED"
+            }
+            afterEdit.getBoundsInScreen(editRect)
+            editNode = afterEdit
+        }
+        return "TYPED_ONLY"
+    }
+
+    private fun isNodeClearedOfProbe(node: AccessibilityNodeInfo, probeLower: String): Boolean {
+        val t = node.text?.toString()?.trim().orEmpty()
+        val hint = if (Build.VERSION.SDK_INT >= 26) node.hintText?.toString()?.trim().orEmpty() else ""
+        if (t.isEmpty() || t.equals(hint, ignoreCase = true)) return true
+        val low = t.lowercase()
+        if (low in listOf("message", "मैसेज", "add a comment...", "add a comment", "write a comment", "कमेंट जोड़ें", "टिप्पणी जोड़ें")) {
+            return true
+        }
+        return probeLower.isNotBlank() && !low.contains(probeLower)
+    }
+
+    /** True only when a non-search editable input box currently holds unsent user draft text */
+    fun hasUnsentDraftInOpenInput(): Boolean {
         val root = rootInActiveWindow ?: return false
         val editNode = findWhatsAppOrGenericEditable(root) ?: return false
-        editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        val viewId = editNode.viewIdResourceName?.lowercase().orEmpty()
+        val hint = if (Build.VERSION.SDK_INT >= 26) editNode.hintText?.toString()?.lowercase().orEmpty() else ""
+        val desc = editNode.contentDescription?.toString()?.lowercase().orEmpty()
+        if (viewId.contains("search") || hint.contains("search") || desc.contains("search")) {
+            return false
         }
-        val ok = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (ok && autoSend) {
-            try { Thread.sleep(350) } catch (_: Exception) {}
-            triggerUniversalSend(editNode)
+        val t = editNode.text?.toString()?.trim().orEmpty()
+        if (t.isEmpty() || t.equals(hint, ignoreCase = true)) return false
+        val low = t.lowercase()
+        val placeholders = listOf("message", "मैसेज", "add a comment", "write a comment", "reply", "कमेंट जोड़ें", "टिप्पणी जोड़ें", "type a message")
+        if (placeholders.any { low == it || low == "$it..." }) return false
+        return t.length >= 2
+    }
+
+    private fun tapInputPlaceholderIfPresent(root: AccessibilityNodeInfo): Boolean {
+        val hints = listOf(
+            "add a comment", "add comment", "write a comment", "leave a comment",
+            "add a reply", "write a reply", "type a message", "write a message",
+            "कमेंट जोड़ें", "टिप्पणी जोड़ें", "मैसेज लिखें"
+        )
+        val matches = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            if (n.isVisibleToUser) {
+                val combined = "${n.text ?: ""} ${n.contentDescription ?: ""}".trim().lowercase()
+                if (combined.length in 4..60 && hints.any { combined.contains(it) }) {
+                    val r = Rect()
+                    n.getBoundsInScreen(r)
+                    if (r.width() > 80 && r.height() > 20) {
+                        matches.add(n to r)
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
         }
-        return ok
+        walk(root)
+        val best = matches.maxByOrNull { it.second.bottom } ?: return false
+        if (performClickOnNode(best.first)) return true
+        return tapCoordinates(best.second.exactCenterX(), best.second.exactCenterY())
+    }
+
+    private fun clickSendNearEditable(editRect: Rect): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val dm = resources.displayMetrics
+        val sendKeywords = listOf("send", "post", "submit", "publish", "भेजें", "पोस्ट", "send comment", "comment")
+        val sameRowCandidates = ArrayList<Triple<AccessibilityNodeInfo, Rect, Int>>()
+
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            if (n.isVisibleToUser && !n.isEditable) {
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                val onSameBand = kotlin.math.abs(r.centerY() - editRect.centerY()) <= 165
+                val isRightSide = r.centerX() > editRect.centerX() &&
+                    (r.left >= editRect.right - 130 || r.centerX() > dm.widthPixels * 0.72f)
+                val goodSize = r.width() in 24..280 && r.height() in 24..240
+                if (onSameBand && isRightSide && goodSize) {
+                    val label = "${n.text ?: ""} ${n.contentDescription ?: ""} ${n.viewIdResourceName ?: ""}".lowercase()
+                    val isEmojiOrAttach = label.contains("emoji") || label.contains("sticker") ||
+                        label.contains("attach") || label.contains("camera") || label.contains("mic") ||
+                        label.contains("gif") || label.contains("clear") || label.contains("close")
+                    if (!isEmojiOrAttach) {
+                        val hasKeyword = sendKeywords.any { label.contains(it) }
+                        val clickable = n.isClickable || (n.parent?.isClickable == true)
+                        if (hasKeyword || clickable) {
+                            val score = (if (hasKeyword) 1000 else 0) + r.centerX()
+                            sameRowCandidates.add(Triple(n, r, score))
+                        }
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+
+        val best = sameRowCandidates.maxByOrNull { it.third } ?: return false
+        if (performClickOnNode(best.first)) return true
+        return tapCoordinates(best.second.exactCenterX(), best.second.exactCenterY())
     }
 
     /** Directly type and send a message inside the currently open chat screen and verify */
@@ -1010,12 +1173,20 @@ class MeeraAccessibilityService : AccessibilityService() {
 
     private fun findEditableNode(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
         if (node == null) return null
-        if (node.isVisibleToUser && node.isEditable) return node
-        for (i in 0 until node.childCount) {
-            val f = findEditableNode(node.getChild(i))
-            if (f != null) return f
+        val all = ArrayList<Pair<AccessibilityNodeInfo, Rect>>()
+        fun collect(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            if (n.isVisibleToUser && n.isEditable) {
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                if (r.width() > 40 && r.height() > 20) all.add(n to r)
+            }
+            for (i in 0 until n.childCount) collect(n.getChild(i))
         }
-        return null
+        collect(node)
+        if (all.isEmpty()) return null
+        all.firstOrNull { it.first.isFocused }?.let { return it.first }
+        return all.maxByOrNull { it.second.bottom }?.first
     }
 
     fun performSystemAction(action: String): Boolean {

@@ -250,7 +250,8 @@ Given the user's OVERALL GOAL, CURRENT MISSION CHECKLIST, LAST ACTION REFLECTION
    - wait_for_screen_text {"text":"...", "mode":"appear", "timeout_seconds":15}
    - whatsapp_message {"contact_name":"...", "message":"..."}
    - whatsapp_send_in_open_chat {"message":"..."}
-   - youtube_search_and_play {"query":"...", "comment":"... (optional)"}  <-- ALWAYS use this FIRST for ANY YouTube search/play/comment goal instead of open_app("YouTube") + tapping search!
+   - youtube_search_and_play {"query":"...", "comment":"... (optional)"}  <-- Use ONLY when starting/playing a NEW video search. NEVER call this when the user asks to pause, stop, close, dismiss a miniplayer, or go back to YouTube Home!
+5. VERIFIED SEND RULE (ALL APPS): If screen_action("type") returns PARTIAL_TYPED_NOT_SENT or text is still visible inside [Input], tap the Send/Post icon next to the input box before finishing. Never claim "done" with unsent draft text!
 Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":0}
 """.trimIndent()
         val userPayload = "OVERALL GOAL: $overallGoal\n$missionStatus\nLAST REFLECTION: $lastReflection\nCURRENT SCREEN:\n${currentScreen.take(3500)}"
@@ -290,7 +291,7 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
             Each step must be achievable by ONE simple action.
             Consider the CURRENT SCREEN: $currentScreen
             Output ONLY a valid JSON array of strings. No markdown, no explanation.
-            For YouTube tasks, use 1 fast-path step: "Search & play on YouTube (with comment if asked)" instead of separate open/tap/type steps.
+            For NEW YouTube play/comment tasks, use 1 fast-path step: "Search & play on YouTube (with comment if asked)". For closing/stopping a playing video or navigating back, use open_app + dismiss_popup_or_overlay / navigate_to_app_home (NEVER search/play).
             Example: ["Open WhatsApp", "Tap on Search", "Type 'Rahul'", "Tap the contact"]
             Task: $task
         """.trimIndent()

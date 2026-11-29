@@ -936,9 +936,27 @@ object MeeraTools {
                         )
                     }
                     if (act == "click" && target.isNotBlank()) MeeraMission.registerTapAttempt(sig, -1, target)
+                    if (act == "type") {
+                        when (svc.inputTextDetailed(target, autoSend = true)) {
+                            "SENT_VERIFIED" -> return ToolExecutionResult(
+                                true, name,
+                                "टाइप करके भेज दिया है।",
+                                "VERIFIED_SUCCESS: Typed and sent '$target' (input box cleared/submitted)."
+                            )
+                            "TYPED_ONLY" -> return ToolExecutionResult(
+                                true, name,
+                                "टेक्स्ट टाइप हो गया है, अब Send बटन दबा रही हूँ।",
+                                "PARTIAL_TYPED_NOT_SENT: Typed '$target' into the input box, but Send/Post button was NOT verified yet (text is still in the box). Tap the Send/Post icon next to the input box now!"
+                            )
+                            else -> return ToolExecutionResult(
+                                true, name,
+                                "स्क्रीन पर टाइप करने का बॉक्स नहीं मिला।",
+                                "FAILED: type ($target) — No active editable input box found. Tap the comment/message input field first."
+                            )
+                        }
+                    }
                     val ok = when (act) {
                         "click" -> svc.clickByTextWithScrollFallback(target, maxScrolls = 2)
-                        "type" -> svc.inputText(target, autoSend = true)
                         "paste" -> svc.pasteClipboardText(ctx, autoSend = target.equals("send", ignoreCase = true) || target.isEmpty()).first
                         "main_home", "app_home" -> svc.navigateToAppMainScreen(false).isNotBlank()
                         else -> svc.performSystemAction(act)
@@ -953,14 +971,25 @@ object MeeraTools {
             "save_learned_skill" -> {
                 val appTask = args.optString("app_or_task", "").trim()
                 val steps = args.optString("how_to_steps", "").trim()
-                val combined = "[$appTask]: $steps"
-                Prefs(ctx).addSkill(combined)
-                Prefs(ctx).addMemory("सीखा हुआ स्किल $combined")
-                ToolExecutionResult(
-                    true, name,
-                    "मैंने '$appTask' का यह तरीका अपनी मेमोरी और स्किल्स में हमेशा के लिए सेव कर लिया है! अगली बार मैं बिल्कुल ऐसे ही करूँगी।",
-                    "VERIFIED_SUCCESS: Saved learned skill -> $combined"
-                )
+                val lowSteps = "$appTask $steps".lowercase()
+                val hasBrittleHack = Regex("\\b\\d{3,4}\\s*,\\s*\\d{3,4}\\b").containsMatchIn(lowSteps) ||
+                    lowSteps.contains("emoji/reminds") || lowSteps.contains("coordinates") || lowSteps.contains("pip miniplayer")
+                if (hasBrittleHack) {
+                    ToolExecutionResult(
+                        true, name,
+                        "अस्थायी कोऑर्डिनेट या ग्लिच वर्कअराउंड को परमानेंट स्किल में सेव नहीं किया।",
+                        "IGNORED_BRITTLE_SKILL: Rejected hardcoded coordinates/UI-glitch workaround."
+                    )
+                } else {
+                    val combined = "[$appTask]: $steps"
+                    Prefs(ctx).addSkill(combined)
+                    Prefs(ctx).addMemory("सीखा हुआ स्किल $combined")
+                    ToolExecutionResult(
+                        true, name,
+                        "मैंने '$appTask' का यह तरीका अपनी मेमोरी और स्किल्स में हमेशा के लिए सेव कर लिया है! अगली बार मैं बिल्कुल ऐसे ही करूँगी।",
+                        "VERIFIED_SUCCESS: Saved learned skill -> $combined"
+                    )
+                }
             }
             "whatsapp_message" -> {
                 val person = args.optString("contact_name", "").trim()
@@ -997,8 +1026,20 @@ object MeeraTools {
                 ToolExecutionResult(true, name, "", msg)
             }
             "finish_mission" -> {
-                MeeraMission.clear(ctx)
-                ToolExecutionResult(true, name, "", "VERIFIED_SUCCESS: Mission completed and clean trace saved.")
+                val noteLow = args.optString("note", "").lowercase()
+                val isExplicitFailure = listOf("partial", "unable", "failed", "could not", "not posted").any { noteLow.contains(it) }
+                val missionLow = MeeraMission.status().lowercase()
+                val expectsSend = listOf("comment", "कमेंट", "send", "post", "reply", "message", "मैसेज").any { missionLow.contains(it) }
+                val svcNow = MeeraAccessibilityService.instance
+                if (!isExplicitFailure && expectsSend && svcNow != null && svcNow.hasUnsentDraftInOpenInput()) {
+                    ToolExecutionResult(
+                        true, name, "",
+                        "BLOCKED_UNSENT_DRAFT: Text is STILL sitting unsent inside an active input box on screen! Do NOT finish yet—tap the Send/Post icon next to the input box, verify the box clears, and then call finish_mission."
+                    )
+                } else {
+                    MeeraMission.clear(ctx)
+                    ToolExecutionResult(true, name, "", "VERIFIED_SUCCESS: Mission completed and clean trace saved.")
+                }
             }
             "save_custom_workflow" -> {
                 val wfName = args.optString("workflow_name", "").trim()
@@ -2295,30 +2336,28 @@ object MeeraTools {
                 return false
             }
 
-            Thread.sleep(1100)
-            // अगर कमेंट शीट खुली है तो अंदर के "Add a comment..." बॉक्स पर टैप करें
-            svc.clickByText("Add a comment") || svc.clickByText("कमेंट जोड़ें") || svc.clickByText("टिप्पणी जोड़ें")
-            Thread.sleep(800)
-
-            val typed = svc.inputText(comment, autoSend = false)
-            if (!typed) {
-                MeeraDebugLog.log("YT_COMMENT", "FAILED: inputText returned false")
+            Thread.sleep(1200)
+            // यूनिवर्सल Two-Stage Input + Same-Row Send + Verified Clear (YouTube के नए और पुराने दोनों लेआउट के लिए)
+            val status = svc.inputTextDetailed(comment, autoSend = true)
+            MeeraDebugLog.log("YT_COMMENT", "inputTextDetailed status=$status")
+            if (status == "FAILED") {
+                MeeraDebugLog.log("YT_COMMENT", "FAILED: inputTextDetailed could not find/open editable comment box")
                 return false
             }
-            Thread.sleep(850)
-
-            val sentClick = svc.clickByText("Send") ||
-                svc.clickByText("Post") ||
-                svc.clickByText("Comment") ||
-                svc.clickByText("भेजें") ||
-                svc.clickWhatsAppSendButton()
-            if (!sentClick) {
-                MeeraDebugLog.log("YT_COMMENT", "FAILED: Send/Post button not clicked")
-                return false
+            if (status == "TYPED_ONLY") {
+                val sentClick = svc.clickByText("Send comment") ||
+                    svc.clickByText("Send") ||
+                    svc.clickByText("Post") ||
+                    svc.clickByText("भेजें") ||
+                    svc.clickWhatsAppSendButton()
+                if (!sentClick) {
+                    MeeraDebugLog.log("YT_COMMENT", "FAILED: Send/Post button not clicked after TYPED_ONLY")
+                    return false
+                }
             }
 
-            // 3. पक्का वेरिफिकेशन: 1.5s बाद स्क्रीन पढ़कर जाँचें कि कमेंट सच में पोस्ट हुआ
-            Thread.sleep(1500)
+            // 3. पक्का वेरिफिकेशन: 1.2s बाद स्क्रीन पढ़कर जाँचें कि कमेंट सच में पोस्ट हुआ
+            Thread.sleep(1200)
             val verifyScreen = svc.readScreenElements(90)
             val probe = comment.trim().take(8).lowercase()
             val stuckInInput = verifyScreen.lines().any { ln ->

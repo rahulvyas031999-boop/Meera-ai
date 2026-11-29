@@ -234,7 +234,17 @@ object MeeraTaskOrchestrator {
                 }
             }
 
-            val relevantMem = MeeraMemoryManager.hybridSearch(ctx, job.goal, topK = 6)
+            // Auto-purge any previously saved brittle pixel/glitch skill so it never hijacks automation
+            try {
+                prefs.getSkills().filter {
+                    val l = it.lowercase()
+                    l.contains("emoji/reminds") || l.contains("youtube commenting new update")
+                }.forEach { prefs.deleteMemory(it) }
+            } catch (_: Exception) {}
+            val relevantMem = MeeraMemoryManager.hybridSearch(ctx, job.goal, topK = 6).filterNot {
+                val l = it.lowercase()
+                l.contains("emoji/reminds") || l.contains("youtube commenting new update")
+            }
             val savedWfs = MeeraWorkflowStore.getAllWorkflows(ctx).keys.joinToString(", ")
             val goalWithContext = buildString {
                 append(job.goal)
@@ -312,11 +322,16 @@ object MeeraTaskOrchestrator {
                     } else if (decision.first == "screen_action") {
                         val actType = decision.second.optString("action_type", "").lowercase()
                         val tgt = decision.second.optString("target_or_text", "").lowercase()
-                        if (actType == "type" || actType == "paste") {
+                        if (actType == "type") {
                             textTypedOrPasted = true
-                            if (tgt == "send") commentOrMsgVerified = true
+                            if (res.rawDataForAi.startsWith("VERIFIED_SUCCESS")) {
+                                commentOrMsgVerified = true
+                            }
+                        } else if (actType == "paste") {
+                            textTypedOrPasted = true
+                            if (tgt == "send" && !svc.hasUnsentDraftInOpenInput()) commentOrMsgVerified = true
                         } else if (textTypedOrPasted && actType == "click" && listOf("send", "post", "comment", "भेजें").any { tgt.contains(it) }) {
-                            commentOrMsgVerified = true
+                            if (!svc.hasUnsentDraftInOpenInput()) commentOrMsgVerified = true
                         }
                     } else if (decision.first == "tap_element" && textTypedOrPasted) {
                         val tgt = decision.second.optString("text", "").lowercase()
