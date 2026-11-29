@@ -285,13 +285,14 @@ object MeeraTools {
         funcs.put(
             JSONObject()
                 .put("name", "youtube_search_and_play")
-                .put("description", "Open YouTube, search for the song/video, and AUTOMATICALLY PLAY the first real video result (skipping Shorts and ads). Use when the user says 'chalao', 'laga do', or 'play'.")
+                .put("description", "FAST-PATH: Open YouTube directly to search results for the song/video, AUTOMATICALLY PLAY the first real video (skipping Shorts/ads), and optionally post a comment if 'comment' is provided. Always prefer this over manual YouTube search tapping.")
                 .put(
                     "parameters", JSONObject()
                         .put("type", "OBJECT")
                         .put(
                             "properties", JSONObject()
                                 .put("query", JSONObject().put("type", "STRING").put("description", "Song or video name to play on YouTube"))
+                                .put("comment", JSONObject().put("type", "STRING").put("description", "Optional nice comment text to automatically post on the video after it plays"))
                         )
                         .put("required", JSONArray().put("query"))
                 )
@@ -972,7 +973,8 @@ object MeeraTools {
             }
             "youtube_search_and_play" -> {
                 val q = args.optString("query", "").trim()
-                playOrSearchMedia(ctx, q, "youtube", autoPlay = true)
+                val comment = args.optString("comment", "").trim()
+                playOrSearchMedia(ctx, q, "youtube", autoPlay = true, comment = comment)
             }
             "play_or_search" -> {
                 val q = args.optString("query", "").trim()
@@ -2137,7 +2139,7 @@ object MeeraTools {
     /**
      * Synchronous Verified YouTube Search & Auto-Play Engine (Waits for video click before reporting success!)
      */
-    private fun playOrSearchMedia(ctx: Context, query: String, platform: String, autoPlay: Boolean = true): ToolExecutionResult {
+    private fun playOrSearchMedia(ctx: Context, query: String, platform: String, autoPlay: Boolean = true, comment: String = ""): ToolExecutionResult {
         val cleanQuery = query
             .replace(Regex("(?i)(यूट्यूब पर|यूट्यूब में|youtube par|youtube me|सर्च करके|search karke|चलाओ|प्ले करो|play karo|लगाओ)"), "")
             .trim()
@@ -2187,6 +2189,22 @@ object MeeraTools {
                 Thread.sleep(1800)
                 val clicked = svc.clickFirstYoutubeVideoVerified(6500L)
                 if (clicked) {
+                    if (comment.isNotBlank()) {
+                        Thread.sleep(2200)
+                        val commented = postYouTubeCommentFast(svc, comment)
+                        if (commented) {
+                            return ToolExecutionResult(
+                                true, "youtube_search_and_play",
+                                "हो गया! YouTube पर '$cleanQuery' चलाकर '$comment' कमेंट भी पोस्ट कर दिया है।",
+                                "VERIFIED_SUCCESS: YouTube searched '$cleanQuery', played first video, and posted comment '$comment'."
+                            )
+                        }
+                        return ToolExecutionResult(
+                            true, "youtube_search_and_play",
+                            "YouTube पर '$cleanQuery' प्ले हो गया है, अब कमेंट बॉक्स खोलकर '$comment' लिख रही हूँ।",
+                            "PARTIAL_PLAYED_NEED_COMMENT: Video '$cleanQuery' is playing on YouTube, but comment was not auto-posted. Tap Comments, type '$comment', and tap Send."
+                        )
+                    }
                     ToolExecutionResult(
                         true, "youtube_search_and_play",
                         "YouTube पर '$cleanQuery' सर्च करके पहला वीडियो प्ले कर दिया है! सुनिए, और कुछ काम हो तो बताइए?",
@@ -2212,6 +2230,37 @@ object MeeraTools {
     }
 
     
+    private fun postYouTubeCommentFast(svc: MeeraAccessibilityService, comment: String): Boolean {
+        return try {
+            var openedBox = svc.clickByText("Add a comment") ||
+                svc.clickByText("Comments") ||
+                svc.clickByText("कमेंट जोड़ें") ||
+                svc.clickByText("टिप्पणी")
+            if (!openedBox) {
+                svc.performSystemAction("scroll_down")
+                Thread.sleep(900)
+                openedBox = svc.clickByText("Add a comment") ||
+                    svc.clickByText("Comments") ||
+                    svc.clickByText("कमेंट जोड़ें")
+            }
+            if (!openedBox) return false
+            Thread.sleep(1100)
+            // अगर कमेंट शीट खुली है तो अंदर के "Add a comment..." बॉक्स पर टैप करें
+            svc.clickByText("Add a comment") || svc.clickByText("कमेंट जोड़ें")
+            Thread.sleep(700)
+            val typed = svc.inputText(comment, autoSend = false)
+            if (!typed) return false
+            Thread.sleep(700)
+            svc.clickByText("Send") ||
+                svc.clickByText("Post") ||
+                svc.clickByText("Comment") ||
+                svc.clickByText("भेजें") ||
+                svc.clickWhatsAppSendButton()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun replyWhatsAppSmartTool(ctx: Context, sender: String, message: String): ToolExecutionResult {
         if (message.isBlank()) {
             return ToolExecutionResult(true, "reply_whatsapp_notification", "बताइए क्या रिप्लाई लिखकर भेजना है?", "NEEDS_INPUT: Reply message is empty")

@@ -249,7 +249,7 @@ Given the user's OVERALL GOAL, CURRENT MISSION CHECKLIST, LAST ACTION REFLECTION
    - wait_for_screen_text {"text":"...", "mode":"appear", "timeout_seconds":15}
    - whatsapp_message {"contact_name":"...", "message":"..."}
    - whatsapp_send_in_open_chat {"message":"..."}
-   - youtube_search_and_play {"query":"..."}
+   - youtube_search_and_play {"query":"...", "comment":"... (optional)"}  <-- ALWAYS use this FIRST for ANY YouTube search/play/comment goal instead of open_app("YouTube") + tapping search!
 Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":0}
 """.trimIndent()
         val userPayload = "OVERALL GOAL: $overallGoal\n$missionStatus\nLAST REFLECTION: $lastReflection\nCURRENT SCREEN:\n${currentScreen.take(3500)}"
@@ -289,6 +289,7 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
             Each step must be achievable by ONE simple action.
             Consider the CURRENT SCREEN: $currentScreen
             Output ONLY a valid JSON array of strings. No markdown, no explanation.
+            For YouTube tasks, use 1 fast-path step: "Search & play on YouTube (with comment if asked)" instead of separate open/tap/type steps.
             Example: ["Open WhatsApp", "Tap on Search", "Type 'Rahul'", "Tap the contact"]
             Task: $task
         """.trimIndent()
