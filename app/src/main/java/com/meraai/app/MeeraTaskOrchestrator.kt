@@ -250,6 +250,10 @@ object MeeraTaskOrchestrator {
             val plan = rest.generatePlan(job.goal, initialScreen)
             MeeraMission.set(plan.joinToString("\n"), trackInMonitor = false)
 
+            val goalLow = job.goal.lowercase()
+            val requiresCommentOrMsg = listOf("comment", "कमेंट", "टिप्पणी", "message", "मैसेज", "reply", "रिप्लाई").any { goalLow.contains(it) }
+            var textTypedOrPasted = false
+            var commentOrMsgVerified = false
             var stepIdx = 0
             var executedSteps = 0
             var goalAchieved = false
@@ -276,6 +280,13 @@ object MeeraTaskOrchestrator {
                     continue
                 }
                 if (decision.first == "done") {
+                    if (requiresCommentOrMsg && !commentOrMsgVerified) {
+                        consecutiveFailures++
+                        MeeraDebugLog.log("ORCH", "Blocked fake DONE at step $stepIdx (comment/msg not verified)")
+                        lastReflection = "BLOCKED_FAKE_DONE: Do NOT report done yet! The comment/message was NOT verified as posted. If a YouTube Ad or Sponsored card is visible, tap Skip/Close/Dismiss first, scroll down to Comments, tap 'Add a comment', type the text, and tap Send."
+                        if (consecutiveFailures >= 3) break
+                        continue
+                    }
                     goalAchieved = true
                     finalSummary = decision.second.optString("summary", "'${job.goal}' पूरा हो गया है!")
                     break
@@ -292,6 +303,29 @@ object MeeraTaskOrchestrator {
                     res.rawDataForAi.contains("SCREEN_UNCHANGED") ||
                     res.rawDataForAi.contains("PING_PONG_LOOP_DETECTED")
 
+                val isPartial = res.rawDataForAi.startsWith("PARTIAL")
+                if (!isHardFail) {
+                    if (decision.first == "youtube_search_and_play" && res.rawDataForAi.startsWith("VERIFIED_SUCCESS") && res.rawDataForAi.contains("posted comment")) {
+                        commentOrMsgVerified = true
+                    } else if (decision.first in setOf("whatsapp_message", "whatsapp_send_in_open_chat", "reply_whatsapp_notification") && res.rawDataForAi.startsWith("VERIFIED_SUCCESS")) {
+                        commentOrMsgVerified = true
+                    } else if (decision.first == "screen_action") {
+                        val actType = decision.second.optString("action_type", "").lowercase()
+                        val tgt = decision.second.optString("target_or_text", "").lowercase()
+                        if (actType == "type" || actType == "paste") {
+                            textTypedOrPasted = true
+                            if (tgt == "send") commentOrMsgVerified = true
+                        } else if (textTypedOrPasted && actType == "click" && listOf("send", "post", "comment", "भेजें").any { tgt.contains(it) }) {
+                            commentOrMsgVerified = true
+                        }
+                    } else if (decision.first == "tap_element" && textTypedOrPasted) {
+                        val tgt = decision.second.optString("text", "").lowercase()
+                        if (listOf("send", "post", "comment", "भेजें", "submit").any { tgt.contains(it) }) {
+                            commentOrMsgVerified = true
+                        }
+                    }
+                }
+
                 if (isHardFail) {
                     consecutiveFailures++
                     lastReflection = "Step ${decision.first} failed: ${res.rawDataForAi.take(220)}"
@@ -307,6 +341,9 @@ object MeeraTaskOrchestrator {
                         onTaskUpdate?.invoke(job.goal.take(40), false, "'${job.goal}' स्टेप $stepIdx पर अटक गया, एक बार स्क्रीन देख लीजिए।")
                         return
                     }
+                } else if (isPartial) {
+                    consecutiveFailures = 0
+                    lastReflection = "Step $stepIdx (${decision.first}) partial: ${res.rawDataForAi.take(220)}"
                 } else {
                     consecutiveFailures = 0
                     MeeraMission.markDone(stepIdx.coerceAtMost(plan.size))

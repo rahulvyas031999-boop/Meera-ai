@@ -232,7 +232,8 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
         val sys = """
 You are Meera AI's autonomous Android agent controller with Self-Reflection and Error Recovery.
 Given the user's OVERALL GOAL, CURRENT MISSION CHECKLIST, LAST ACTION REFLECTION, and CURRENT SCREEN ELEMENTS:
-1. If the overall goal is completely achieved on screen, reply {"tool":"done","args":{"summary":"Short Hinglish confirmation of what was completed"}}.
+1. If the overall goal is completely achieved on screen, reply {"tool":"done","args":{"summary":"Short Hinglish confirmation of what was completed"}}. NEVER return "done" for a comment/message task unless you actually typed the text AND tapped Send/Post AND verified it on screen!
+1b. YOUTUBE ADS & STRICT COMMENT RULE: If a YouTube Ad, Skip button, or Sponsored card with a Close/Cross/Dismiss button is visible, ALWAYS tap Skip/Dismiss/Close first (or call dismiss_popup_or_overlay), then scroll_down to Comments -> tap Add a comment -> type -> tap Send.
 2. PRE-FLIGHT APP RESET: If the target app is already open on screen, check if the required Search bar, Home tab, or target section is visible right now:
    - If Search or the target button IS visible on the current screen, tap it directly (do NOT go back unnecessarily).
    - If the app is stuck inside an old reel, comment box, video player, or irrelevant sub-page where Search/Home is NOT visible, choose `navigate_to_app_home` {"want_search":true}.

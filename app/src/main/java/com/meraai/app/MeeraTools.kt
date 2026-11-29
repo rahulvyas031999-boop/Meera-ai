@@ -2230,33 +2230,110 @@ object MeeraTools {
     }
 
     
+    private fun dismissYouTubeAdsAndWait(svc: MeeraAccessibilityService, maxWaitMs: Long = 9000L) {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            val scr = svc.readScreenElements(90).lowercase()
+            val hasSkip = scr.contains("skip ad") || scr.contains("skip ads") ||
+                scr.contains("] skip") || scr.contains("विज्ञापन छोड़ें") || scr.contains("स्किप")
+            if (hasSkip) {
+                val skipped = svc.clickByText("Skip") || svc.clickByText("Skip Ad") ||
+                    svc.clickByText("Skip ads") || svc.clickByText("विज्ञापन छोड़ें")
+                MeeraDebugLog.log("YT_AD", "Skip button clicked=$skipped")
+                Thread.sleep(1100)
+                continue
+            }
+
+            val hasAdOverlay = scr.contains("sponsored") || scr.contains("visit advertiser") ||
+                scr.contains("shop now") || scr.contains("ad ·") || scr.contains("विज्ञापन")
+            if (hasAdOverlay) {
+                val closed = svc.clickByText("Dismiss") || svc.clickByText("Close") ||
+                    svc.clickByText("Close ad") || svc.clickByText("Not now") || svc.clickByText("बंद करें")
+                if (closed) {
+                    MeeraDebugLog.log("YT_AD", "Dismissed sponsored ad card/overlay")
+                    Thread.sleep(900)
+                    continue
+                }
+            }
+
+            val commentsVisible = scr.contains("comments") || scr.contains("add a comment") ||
+                scr.contains("कमेंट") || scr.contains("टिप्पणी")
+            val stillAdPlaying = scr.contains("video will play after ad") ||
+                scr.contains("ad 1 of") || scr.contains("ad 2 of") ||
+                (hasAdOverlay && !commentsVisible)
+
+            if (commentsVisible && !stillAdPlaying) {
+                return
+            }
+            Thread.sleep(1200)
+        }
+    }
+
     private fun postYouTubeCommentFast(svc: MeeraAccessibilityService, comment: String): Boolean {
         return try {
+            // 1. पहले YouTube के शुरुआती Ad / Sponsored Overlay और Cross/Skip बटन हटाएँ
+            dismissYouTubeAdsAndWait(svc, 9000L)
+
+            // 2. Comments सेक्शन या 'Add a comment' बॉक्स खोजें (ज़रूरत पर 2 बार स्क्रॉल करें)
             var openedBox = svc.clickByText("Add a comment") ||
                 svc.clickByText("Comments") ||
                 svc.clickByText("कमेंट जोड़ें") ||
                 svc.clickByText("टिप्पणी")
-            if (!openedBox) {
+            var scrollTries = 0
+            while (!openedBox && scrollTries < 2) {
+                scrollTries++
+                dismissYouTubeAdsAndWait(svc, 2500L)
                 svc.performSystemAction("scroll_down")
-                Thread.sleep(900)
+                Thread.sleep(950)
                 openedBox = svc.clickByText("Add a comment") ||
                     svc.clickByText("Comments") ||
-                    svc.clickByText("कमेंट जोड़ें")
+                    svc.clickByText("कमेंट जोड़ें") ||
+                    svc.clickByText("टिप्पणी")
             }
-            if (!openedBox) return false
+            if (!openedBox) {
+                MeeraDebugLog.log("YT_COMMENT", "FAILED: Comments box not found (possible ad/layout)")
+                return false
+            }
+
             Thread.sleep(1100)
             // अगर कमेंट शीट खुली है तो अंदर के "Add a comment..." बॉक्स पर टैप करें
-            svc.clickByText("Add a comment") || svc.clickByText("कमेंट जोड़ें")
-            Thread.sleep(700)
+            svc.clickByText("Add a comment") || svc.clickByText("कमेंट जोड़ें") || svc.clickByText("टिप्पणी जोड़ें")
+            Thread.sleep(800)
+
             val typed = svc.inputText(comment, autoSend = false)
-            if (!typed) return false
-            Thread.sleep(700)
-            svc.clickByText("Send") ||
+            if (!typed) {
+                MeeraDebugLog.log("YT_COMMENT", "FAILED: inputText returned false")
+                return false
+            }
+            Thread.sleep(850)
+
+            val sentClick = svc.clickByText("Send") ||
                 svc.clickByText("Post") ||
                 svc.clickByText("Comment") ||
                 svc.clickByText("भेजें") ||
                 svc.clickWhatsAppSendButton()
-        } catch (_: Exception) {
+            if (!sentClick) {
+                MeeraDebugLog.log("YT_COMMENT", "FAILED: Send/Post button not clicked")
+                return false
+            }
+
+            // 3. पक्का वेरिफिकेशन: 1.5s बाद स्क्रीन पढ़कर जाँचें कि कमेंट सच में पोस्ट हुआ
+            Thread.sleep(1500)
+            val verifyScreen = svc.readScreenElements(90)
+            val probe = comment.trim().take(8).lowercase()
+            val stuckInInput = verifyScreen.lines().any { ln ->
+                ln.contains("[Input]") && probe.isNotBlank() && ln.lowercase().contains(probe)
+            }
+            val appearedInList = verifyScreen.lines().any { ln ->
+                !ln.contains("[Input]") && probe.isNotBlank() && ln.lowercase().contains(probe)
+            }
+            val placeholderReturned = verifyScreen.contains("Add a comment", ignoreCase = true) ||
+                verifyScreen.contains("कमेंट जोड़ें")
+            val verified = !stuckInInput && (appearedInList || placeholderReturned)
+            MeeraDebugLog.log("YT_COMMENT", "Verified=$verified (appeared=$appearedInList, placeholder=$placeholderReturned, stuck=$stuckInInput)")
+            verified
+        } catch (e: Exception) {
+            MeeraDebugLog.log("YT_COMMENT", "Exception: ${e.message}")
             false
         }
     }

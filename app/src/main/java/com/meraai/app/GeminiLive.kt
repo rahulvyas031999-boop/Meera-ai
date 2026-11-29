@@ -26,6 +26,10 @@ class GeminiLive(private val http: OkHttpClient, private val ev: Events) {
         fun onResumed() {}
     }
 
+    private val liveHttp: OkHttpClient = http.newBuilder()
+        .pingInterval(20, java.util.concurrent.TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
     private var ws: WebSocket? = null
     @Volatile var ready = false
         private set
@@ -132,7 +136,7 @@ class GeminiLive(private val http: OkHttpClient, private val ev: Events) {
             try { oldWs.close(1000, "reconnect") } catch (_: Exception) {}
             try { oldWs.cancel() } catch (_: Exception) {}
         }
-        ws = http.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+        ws = liveHttp.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (gen != socketGen || closedByUs) return
                 webSocket.send(setup.toString())

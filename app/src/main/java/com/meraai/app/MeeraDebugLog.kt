@@ -22,10 +22,17 @@ object MeeraDebugLog {
     @Volatile private var dirty = false
     @Volatile private var hooked = false
 
+    private fun maskSecrets(s: String): String = s
+        .replace(Regex("gh[pousr]_[A-Za-z0-9_]+"), "ghp_***MASKED***")
+        .replace(Regex("github_pat_[A-Za-z0-9_]+"), "github_pat_***MASKED***")
+        .replace(Regex("AIza[0-9A-Za-z_-]{20,}"), "AIza***MASKED***")
+        .replace(Regex("Bearer\s+[A-Za-z0-9._-]+"), "Bearer ***MASKED***")
+
     fun log(tag: String, msg: String) {
         if (tag == "WAKE" && (msg.startsWith("peak score 0.0") || msg.startsWith("peak score 0.1"))) return
         val t = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
-        lines.add("$t [$tag] ${msg.take(300)}")
+        val safeMsg = maskSecrets(msg).take(300)
+        lines.add("$t [$tag] $safeMsg")
         while (lines.size > 200) lines.removeAt(0)
         dirty = true
     }
