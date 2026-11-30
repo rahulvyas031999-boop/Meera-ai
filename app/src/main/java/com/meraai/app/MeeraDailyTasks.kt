@@ -144,6 +144,11 @@ object MeeraDailyTasks {
             timeHint = timeHint.trim()
         )
         persist(ctx, listOf(item) + tasksFlow.value)
+        if (item.timeHint.isNotBlank()) {
+            MeeraCallReminder.parseTimeMillis(item.timeHint)?.let { triggerMs ->
+                MeeraCallReminder.scheduleCallReminder(ctx, item.id, item.title, triggerMs, item.timeHint)
+            }
+        }
         return item
     }
 
@@ -161,6 +166,7 @@ object MeeraDailyTasks {
         val target = list.firstOrNull { !it.done && it.title.lowercase(Locale.ROOT).contains(q) }
             ?: list.firstOrNull { it.title.lowercase(Locale.ROOT).contains(q) }
             ?: return null
+        MeeraCallReminder.cancelCallReminder(ctx, target.id)
         val updated = list.map { if (it.id == target.id) it.copy(done = true) else it }
         persist(ctx, updated)
         return target.copy(done = true)
@@ -168,6 +174,7 @@ object MeeraDailyTasks {
 
     fun deleteTask(ctx: Context, id: String) {
         ensureLoaded(ctx)
+        MeeraCallReminder.cancelCallReminder(ctx, id)
         persist(ctx, tasksFlow.value.filterNot { it.id == id })
     }
 

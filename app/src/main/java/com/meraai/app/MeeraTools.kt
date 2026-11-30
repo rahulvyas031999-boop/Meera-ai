@@ -529,6 +529,16 @@ object MeeraTools {
         )
         funcs.put(
             JSONObject()
+                .put("name", "schedule_meera_call_reminder")
+                .put("description", "Schedule a full-screen 'Meera Calling...' incoming call reminder for a task at a specific time (works even when mic is OFF or phone is locked!). Use when Rahul says 'mujhe 6 baje call karke yaad dilana', '2 minute baad call reminder lagao', or 'call karke task yaad dilana'.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("task_title", JSONObject().put("type", "STRING").put("description", "What to remind Rahul about"))
+                        .put("time_hint", JSONObject().put("type", "STRING").put("description", "When to call, e.g. '15 seconds', '2 minutes', '6 PM', 'shaam 7 baje', '9:30 AM'")))
+                    .put("required", JSONArray().put("task_title").put("time_hint")))
+        )
+        funcs.put(
+            JSONObject()
                 .put("name", "look_through_camera")
                 .put("description", "Automatically open Meera's live floating camera HUD, capture a live frame, stream it, and see/describe what is visible. Use camera='front' when user asks 'kya tum mujhe dekh pa rahi ho?', 'main kaisa lag raha hoon?', or about themselves; use camera='back' when user asks 'mere samne kya hai?', 'ye kya hai?', or to read/see objects in front.")
                 .put("parameters", JSONObject().put("type", "OBJECT")
@@ -1167,6 +1177,32 @@ object MeeraTools {
             "get_daily_briefing" -> {
                 val period = args.optString("period", "auto").trim().ifBlank { "auto" }
                 MeeraDailyTasks.buildDailyBriefingTool(ctx, period)
+            }
+            "schedule_meera_call_reminder" -> {
+                val tTitle = args.optString("task_title", "").trim()
+                val tHint = args.optString("time_hint", "").trim()
+                val triggerMs = MeeraCallReminder.parseTimeMillis(tHint)
+                if (tTitle.isBlank() || triggerMs == null) {
+                    ToolExecutionResult(
+                        true, name,
+                        "कॉल रिमाइंडर सेट करने के लिए सही समय और काम बताइए, जैसे '2 मिनट बाद' या 'शाम 6 बजे'।",
+                        "FAILED: Invalid task_title or unparseable time_hint ('$tHint')."
+                    )
+                } else {
+                    val saved = MeeraDailyTasks.addTask(ctx, tTitle, tHint)
+                    val id = saved?.id ?: "call_${System.currentTimeMillis()}"
+                    val ok = MeeraCallReminder.scheduleCallReminder(ctx, id, tTitle, triggerMs, tHint)
+                    val formatted = MeeraCallReminder.formatTime(triggerMs)
+                    if (ok) {
+                        ToolExecutionResult(
+                            true, name,
+                            "पक्का! मैंने '$tTitle' के लिए $formatted पर Meera कॉल रिमाइंडर सेट कर दिया है—माइक बंद भी हुआ तो मैं कॉल करके याद दिला दूँगी!",
+                            "VERIFIED_SUCCESS: Scheduled full-screen Meera Call Reminder for '$tTitle' at $formatted."
+                        )
+                    } else {
+                        ToolExecutionResult(true, name, "अलार्म सेट करने में दिक्कत आई।", "FAILED: AlarmManager scheduling error.")
+                    }
+                }
             }
             "manage_daily_task" -> {
                 val act = args.optString("action", "list").trim().lowercase()

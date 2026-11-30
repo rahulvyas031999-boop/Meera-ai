@@ -80,6 +80,8 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     @Volatile private var liveTurnOpen = false
     @Volatile private var newUserTurn = true
     @Volatile private var toolCalledThisTurn = false
+    private val activeToolsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var postSpeechEchoGuardUntil = 0L
     private val userBuf = StringBuilder()
     private val aiBuf = StringBuilder()
     private val history = ArrayList<Pair<String, String>>()
@@ -843,8 +845,10 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     private fun liveFrame(frame: ShortArray, rms: Float, busy: Boolean) {
         val l = live ?: return
         if (!l.ready) return
-        val send = if (busy && rms < Cfg.BARGE_RMS) ShortArray(frame.size) else frame
+        val toolBusy = activeToolsInFlight.get() > 0 || System.currentTimeMillis() < postSpeechEchoGuardUntil
+        val send = if ((busy || toolBusy) && rms < Cfg.BARGE_RMS) ShortArray(frame.size) else frame
         l.sendAudio(send.toLeBytes())
+        if (toolBusy) return
         if (busy) return
         when (detector.process(rms)) {
             TurnDetector.Ev.SPEECH_START -> if (st == VState.LISTENING || st == VState.PROCESSING) setState(VState.USER_SPEAKING)
@@ -900,12 +904,19 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
 
         override fun onToolCall(id: String, name: String, args: JSONObject) {
             toolCalledThisTurn = true
+            activeToolsInFlight.incrementAndGet()
             viewModelScope.launch(Dispatchers.IO) {
-                val res = MeeraTools.executeFunctionCall(appCtx, name, args).also {
-                    MeeraDebugLog.log("LIVE_TOOL", "$name args=$args -> ${it.rawDataForAi.take(100)}")
+                try {
+                    val res = MeeraTools.executeFunctionCall(appCtx, name, args).also {
+                        MeeraDebugLog.log("LIVE_TOOL", "$name args=$args -> ${it.rawDataForAi.take(100)}")
+                    }
+                    _ui.update { it.copy(lastToolStatus = "⚡ $name") }
+                    val payload = res.rawDataForAi.ifBlank { res.spokenReply } +
+                        "\n[SPEAK_ONCE: Confirm briefly in ONE short sentence only; do not repeat.]"
+                    live?.sendToolResponse(id, name, payload)
+                } finally {
+                    activeToolsInFlight.decrementAndGet()
                 }
-                _ui.update { it.copy(lastToolStatus = "⚡ $name") }
-                live?.sendToolResponse(id, name, res.rawDataForAi.ifBlank { res.spokenReply })
             }
         }
 
@@ -924,14 +935,17 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             if (finishedUserText.isNotBlank()) {
                 appendChatLog("user", finishedUserText)
                 autoLearnFromUser(finishedUserText)
-                if (!toolCalledThisTurn && finishedUserText.length < 55 && !finishedUserText.lowercase().contains("chatgpt")) {
+                if (!toolCalledThisTurn && activeToolsInFlight.get() == 0 && finishedUserText.length < 55 && !finishedUserText.lowercase().contains("chatgpt")) {
                     val cmdText = finishedUserText
                     viewModelScope.launch(Dispatchers.IO) { MeeraTools.tryDirectVoiceCommand(appCtx, cmdText) }
                 }
             }
-            if (finishedAiText.isNotBlank()) appendChatLog("model", finishedAiText)
+            if (finishedAiText.isNotBlank()) {
+                appendChatLog("model", finishedAiText)
+                postSpeechEchoGuardUntil = System.currentTimeMillis() + 700L
+            }
             userBuf.clear(); aiBuf.clear()
-            toolCalledThisTurn = false
+            if (activeToolsInFlight.get() == 0) toolCalledThisTurn = false
             liveTurnOpen = false; newUserTurn = true; dropAudio = false
         }
 
