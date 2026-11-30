@@ -19,6 +19,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MeeraCrashLog.install(this)
+        Prefs(this).let { p -> p.outputVolumePercent; p.overlayEnabled }
         MeeraReelManager.initInActivity(this)
         handleWakeIntent(intent)
         handleShareIntent(intent)

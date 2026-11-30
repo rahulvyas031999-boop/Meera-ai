@@ -93,6 +93,9 @@ object Cfg {
 
     @Volatile var activeVoiceStyle: String = "AUTO" 
 
+    @Volatile var outputVolumePercent: Int = 100
+    @Volatile var overlayEnabled: Boolean = true
+
     const val IN_RATE = 16000
     const val OUT_RATE = 24000
     const val FRAME_MS = 40
@@ -197,6 +200,21 @@ class Prefs(ctx: Context) {
     var deepSleepMode: Boolean
         get() = sp.getBoolean("deep_sleep_mode", false)
         set(v) { sp.edit().putBoolean("deep_sleep_mode", v).apply() }
+
+    var outputVolumePercent: Int
+        get() = sp.getInt("output_volume_pct", 100).coerceIn(0, 100).also { Cfg.outputVolumePercent = it }
+        set(v) {
+            val c = v.coerceIn(0, 100)
+            Cfg.outputVolumePercent = c
+            sp.edit().putInt("output_volume_pct", c).apply()
+        }
+
+    var overlayEnabled: Boolean
+        get() = sp.getBoolean("edge_overlay_enabled", true).also { Cfg.overlayEnabled = it }
+        set(v) {
+            Cfg.overlayEnabled = v
+            sp.edit().putBoolean("edge_overlay_enabled", v).apply()
+        }
 
     private fun getLegacyMemories(): List<String> {
         val raw = sp.getString("memories_json", "[]") ?: "[]"

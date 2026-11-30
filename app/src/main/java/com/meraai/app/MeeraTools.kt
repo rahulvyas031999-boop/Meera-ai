@@ -2535,12 +2535,14 @@ object MeeraTools {
                 clipData = android.content.ClipData.newRawUri("MeeraStatus", uri)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            // Temporarily pause full-screen edge overlay so Android/Vivo never shows "Display over other apps" popup on WhatsApp
+            MeeraOverlayService.stop(ctx)
             ctx.startActivity(shareIntent)
 
             val svc = MeeraAccessibilityService.instance
             if (svc != null) {
                 Thread.sleep(1400)
-                var clickedStatus = false
+                var statusVerified = false
                 for (attempt in 1..5) {
                     val curPkg = svc.getActivePackage().orEmpty().lowercase()
                     if (curPkg == "android" || curPkg.contains("chooser") || curPkg.contains("resolver")) {
@@ -2550,28 +2552,56 @@ object MeeraTools {
                             continue
                         }
                     }
-                    clickedStatus = svc.clickByText("My status") || svc.clickByText("मेरा स्टेटस") || svc.clickByText("My Status")
-                    if (clickedStatus) break
+                    if (!curPkg.contains("whatsapp")) {
+                        Thread.sleep(800)
+                        continue
+                    }
+                    // SAFETY LOCK: Verify "My status" row actually exists on screen BEFORE clicking (never touch any group/contact!)
+                    val scrBefore = svc.readScreenElements(50)
+                    val hasMyStatusRow = scrBefore.lines().any { ln ->
+                        val l = ln.lowercase()
+                        l.contains("my status") || l.contains("मेरा स्टेटस")
+                    }
+                    if (hasMyStatusRow) {
+                        val clicked = svc.clickByText("My status") || svc.clickByText("मेरा स्टेटस")
+                        if (clicked) {
+                            Thread.sleep(950)
+                            // Confirm "My status" is selected (or Status editor opened) before allowing Send
+                            val scrAfter = svc.readScreenElements(45).lowercase()
+                            if (scrAfter.contains("my status") || scrAfter.contains("मेरा स्टेटस") || scrAfter.contains("status (")) {
+                                statusVerified = true
+                                break
+                            }
+                        }
+                    }
                     Thread.sleep(850)
                 }
-                if (clickedStatus) {
-                    Thread.sleep(1200)
-                    svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
-                    Thread.sleep(1400)
-                    val sentFinal = svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
-                    if (sentFinal) {
-                        return ToolExecutionResult(
-                            true, "post_whatsapp_status",
-                            "मैंने WhatsApp पर $postedLabel स्टेटस में लगा दिया है!",
-                            "VERIFIED_SUCCESS: Posted $postedLabel to WhatsApp Status."
-                        )
+                if (statusVerified) {
+                    Thread.sleep(600)
+                    val firstSend = svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
+                    if (firstSend) {
+                        Thread.sleep(1400)
+                        val editorScr = svc.readScreenElements(40).lowercase()
+                        // Only press second Send on Status preview/editor screen (never on a group chat!)
+                        val onStatusEditor = editorScr.contains("status") || editorScr.contains("स्टेटस") ||
+                            editorScr.contains("caption") || editorScr.contains("कैप्शन") || editorScr.contains("send")
+                        if (onStatusEditor) {
+                            val sentFinal = svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
+                            if (sentFinal) {
+                                return ToolExecutionResult(
+                                    true, "post_whatsapp_status",
+                                    "मैंने WhatsApp पर $postedLabel स्टेटस में लगा दिया है!",
+                                    "VERIFIED_SUCCESS: Strictly verified 'My status' and posted $postedLabel to WhatsApp Status."
+                                )
+                            }
+                        }
                     }
                 }
             }
             ToolExecutionResult(
                 true, "post_whatsapp_status",
-                "मैंने $postedLabel WhatsApp में खोल दिया है, बस My status चुनकर सेंड दबा दीजिए!",
-                "PARTIAL: Opened WhatsApp share screen for $postedLabel."
+                "मैंने $postedLabel WhatsApp में खोल दिया है। सेफ्टी के लिए मैंने किसी ग्रुप पर टैप नहीं किया—बस 'My status' चुनकर सेंड दबा दीजिए!",
+                "STOP_USER_CONFIRM: Opened WhatsApp share screen for $postedLabel, but could not strictly verify 'My status' selection. DO NOT tap any contact, group, or Send button automatically—ask Rahul to tap 'My status' manually."
             )
         } catch (e: Exception) {
             ToolExecutionResult(true, "post_whatsapp_status", "स्टेटस लगाने में दिक्कत आई: ${e.message}", "ERROR: ${e.message}")

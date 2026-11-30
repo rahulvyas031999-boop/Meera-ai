@@ -27,6 +27,7 @@ class MeeraOverlayService : Service() {
 
         fun start(ctx: Context) {
             if (isRunning) return
+            if (!Cfg.overlayEnabled || !Prefs(ctx).overlayEnabled) return
             if (!Settings.canDrawOverlays(ctx)) return
             try {
                 ctx.startService(Intent(ctx, MeeraOverlayService::class.java))

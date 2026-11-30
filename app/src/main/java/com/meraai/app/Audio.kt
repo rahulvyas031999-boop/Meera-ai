@@ -119,6 +119,7 @@ class PcmPlayer {
     @Volatile private var alive = true
     @Volatile var level = 0f
         private set
+    private var appliedVolPct = -1
     private val thread: Thread
 
     val busy: Boolean get() = pending.get() > 0 || System.nanoTime() < playUntil
@@ -154,6 +155,12 @@ class PcmPlayer {
                 val c = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
                 var off = 0
                 while (off < c.data.size && alive && c.gen == gen) {
+                    val volPct = Cfg.outputVolumePercent.coerceIn(0, 100)
+                    if (volPct != appliedVolPct) {
+                        appliedVolPct = volPct
+                        val gain = (volPct / 100f) * (volPct / 100f)
+                        try { track.setVolume(gain) } catch (_: Exception) {}
+                    }
                     val n = minOf(slice, c.data.size - off)
                     level = levelOf(c.data, off, n)
                     val w = track.write(c.data, off, n)

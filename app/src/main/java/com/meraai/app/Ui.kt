@@ -467,6 +467,95 @@ fun Dashboard(vm: VoiceViewModel, onMic: () -> Unit, onOpenSetup: () -> Unit = {
                     }
 
                     HorizontalDivider(Modifier.padding(vertical = 8.dp), color = p.cardBorder)
+
+                    // Meera In-App Voice Volume (0%–100%) + Edge Overlay ON/OFF Control
+                    var volPct by remember { mutableStateOf(Prefs(orbCtx).outputVolumePercent) }
+                    var ovEnabled by remember { mutableStateOf(Prefs(orbCtx).overlayEnabled) }
+                    Surface(
+                        color = p.card,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .border(1.dp, p.cardBorder, RoundedCornerShape(14.dp))
+                    ) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("🔊 Meera आवाज़ वॉल्यूम", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Surface(
+                                        color = p.panel,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.border(1.dp, p.cardBorder, RoundedCornerShape(8.dp)).clickable {
+                                            volPct = (volPct - 10).coerceIn(0, 100)
+                                            Prefs(orbCtx).outputVolumePercent = volPct
+                                        }
+                                    ) {
+                                        Text(" - ", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                    }
+                                    Text("$volPct%", color = p.accentSuccess, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                                    Surface(
+                                        color = p.panel,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.border(1.dp, p.cardBorder, RoundedCornerShape(8.dp)).clickable {
+                                            volPct = (volPct + 10).coerceIn(0, 100)
+                                            Prefs(orbCtx).outputVolumePercent = volPct
+                                        }
+                                    ) {
+                                        Text(" + ", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                    }
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                listOf(0, 25, 50, 75, 100).forEach { pct ->
+                                    val sel = volPct == pct
+                                    Surface(
+                                        color = if (sel) p.accentPrimary else p.panel,
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(1.dp, if (sel) p.accentPrimary else p.cardBorder, RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                volPct = pct
+                                                Prefs(orbCtx).outputVolumePercent = pct
+                                            }
+                                    ) {
+                                        Box(Modifier.padding(vertical = 5.dp), contentAlignment = Alignment.Center) {
+                                            Text("$pct%", color = if (sel) Color.White else p.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.panel)
+                                    .border(1.dp, p.cardBorder, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        ovEnabled = !ovEnabled
+                                        Prefs(orbCtx).overlayEnabled = ovEnabled
+                                        if (!ovEnabled) MeeraOverlayService.stop(orbCtx)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("✨ स्क्रीन एज ओवरले (Popup रोकें)", color = p.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    if (ovEnabled) "ON" else "OFF",
+                                    color = if (ovEnabled) p.accentSuccess else p.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                        }
+                    }
+
                     var openSec by remember { mutableStateOf("") }
 
                     val curThemeId by MeeraThemePrefs.currentThemeId.collectAsState()
