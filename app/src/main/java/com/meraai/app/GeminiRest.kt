@@ -248,8 +248,9 @@ Given the user's OVERALL GOAL, CURRENT MISSION CHECKLIST, LAST ACTION REFLECTION
    - dismiss_popup_or_overlay {"target_hint":"YouTube miniplayer or ad"}
    - recover_stuck_step {"target_text":"..."}
    - wait_for_screen_text {"text":"...", "mode":"appear", "timeout_seconds":15}
-   - whatsapp_message {"contact_name":"...", "message":"..."}
+   - whatsapp_message {"contact_name":"...", "message":"..."}  <-- ONLY for plain text messages! NEVER pass a filename (.pdf/.xlsx/.docx) here when the user wants to send a file!
    - whatsapp_send_in_open_chat {"message":"..."}
+   - send_file_on_whatsapp {"file_query":"...", "recipient":"..."}  <-- Use this to send PDF/Excel/Word/Photo files on WhatsApp!
    - youtube_search_and_play {"query":"...", "comment":"... (optional)"}  <-- Use ONLY when starting/playing a NEW video search. NEVER call this when the user asks to pause, stop, close, dismiss a miniplayer, or go back to YouTube Home!
 5. VERIFIED SEND RULE (ALL APPS): If screen_action("type") returns PARTIAL_TYPED_NOT_SENT or text is still visible inside [Input], tap the Send/Post icon next to the input box before finishing. Never claim "done" with unsent draft text!
 Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":0}

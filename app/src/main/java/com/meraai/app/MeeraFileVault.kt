@@ -151,6 +151,80 @@ object MeeraFileVault {
         return true
     }
 
+    /** Instant local file rename in Shared Vault & public Downloads (matches by ID or query, preserves dots in dates) */
+    fun renameFile(ctx: Context, fileQuery: String, newBaseName: String): SharedFileItem? {
+        ensureLoaded(ctx)
+        val q = fileQuery.trim()
+        val target = filesFlow.value.firstOrNull { it.id == q }
+            ?: findFile(ctx, q.ifBlank { "latest" })
+            ?: return null
+        val srcFile = File(target.localPath)
+        if (!srcFile.exists()) return null
+
+        val ext = srcFile.extension.ifBlank { target.name.substringAfterLast('.', "") }.lowercase()
+        val rawNew = newBaseName.trim()
+        val stripped = rawNew.replace(Regex("(?i)\\.(?:pdf|xlsx|xls|docx|doc|csv|txt|jpg|jpeg|png|webp)$"), "")
+        val cleanBase = stripped
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .trim('_')
+            .take(64)
+        if (cleanBase.isBlank()) return null
+
+        val newFileName = if (ext.isNotBlank()) "$cleanBase.$ext" else cleanBase
+        val destFile = File(srcFile.parentFile ?: vaultDir(ctx), "${target.id}_$newFileName")
+        val moved = if (srcFile.absolutePath == destFile.absolutePath) {
+            true
+        } else {
+            try {
+                srcFile.copyTo(destFile, overwrite = true)
+                srcFile.delete()
+                true
+            } catch (e: Exception) {
+                MeeraDebugLog.log("VAULT", "rename copy error: ${e.message}")
+                false
+            }
+        }
+        if (!moved || !destFile.exists()) return null
+
+        // Also mirror renamed file into public Downloads folder so user finds it immediately
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, newFileName)
+                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, target.mimeType.ifBlank { "application/octet-stream" })
+                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                }
+                val uri = ctx.applicationContext.contentResolver.insert(
+                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    values
+                )
+                if (uri != null) {
+                    ctx.applicationContext.contentResolver.openOutputStream(uri)?.use { out ->
+                        destFile.inputStream().use { inp -> inp.copyTo(out) }
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val pubDir = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+                if (!pubDir.exists()) pubDir.mkdirs()
+                destFile.copyTo(File(pubDir, newFileName), overwrite = true)
+            }
+        } catch (e: Exception) {
+            MeeraDebugLog.log("VAULT", "rename Downloads mirror warning: ${e.message}")
+        }
+
+        val updated = target.copy(name = newFileName, localPath = destFile.absolutePath)
+        val current = filesFlow.value.map { if (it.id == target.id) updated else it }
+        filesFlow.value = current
+        if (activeFileFlow.value?.id == target.id) {
+            activeFileFlow.value = updated
+        }
+        persistIndex(ctx.applicationContext, current)
+        recordFileInLongTermMemory(ctx, updated)
+        MeeraDebugLog.log("VAULT", "Renamed '${target.name}' -> '$newFileName'")
+        return updated
+    }
+
     fun openInExternalApp(ctx: Context, item: SharedFileItem): Boolean {
         val uri = getShareUri(ctx, item) ?: return false
         return try {

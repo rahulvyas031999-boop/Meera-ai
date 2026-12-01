@@ -466,6 +466,16 @@ object MeeraTools {
         )
         funcs.put(
             JSONObject()
+                .put("name", "rename_shared_file")
+                .put("description", "Instantly rename an existing PDF, Excel, Word, or image file in Meera's Shared File Vault and Downloads folder (without modifying its content or adding timestamps). Always use this instead of create_or_edit_file when the user only wants to rename a file.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("file_query", JSONObject().put("type", "STRING").put("description", "Existing file name or type ('latest', 'pdf', 'excel', or partial filename)"))
+                        .put("new_name", JSONObject().put("type", "STRING").put("description", "Exact new filename requested by the user (e.g. 'Cotton_Pant_Weight_01122026')")))
+                    .put("required", JSONArray().put("file_query").put("new_name")))
+        )
+        funcs.put(
+            JSONObject()
                 .put("name", "create_or_edit_file")
                 .put("description", "AI File Studio: Create or edit a native Excel (.xlsx with live formulas like =SUM, =B2*C2, GST), PDF (.pdf), or Word (.docx) file from scratch OR by converting/editing a shared photo, bill, PDF, or Excel file in MeeraFileVault. Auto-saves to Downloads and sets it as the active file.")
                 .put("parameters", JSONObject().put("type", "OBJECT")
@@ -1123,6 +1133,24 @@ object MeeraTools {
                 } else {
                     val summary = list.take(8).mapIndexed { i, f -> "${i + 1}. ${f.name} (${f.kind}, ${f.timeLabel})" }.joinToString("\n")
                     ToolExecutionResult(true, name, "मेरे पास अभी ${list.size} शेयर की हुई फ़ाइलें हैं, सबसे ताज़ा '${list.first().name}' है।", "VERIFIED_SUCCESS: Shared files:\n$summary")
+                }
+            }
+            "rename_shared_file" -> {
+                val fq = args.optString("file_query", "latest").trim()
+                val newName = args.optString("new_name", "").trim()
+                val renamed = MeeraFileVault.renameFile(ctx, fq, newName)
+                if (renamed != null) {
+                    ToolExecutionResult(
+                        true, name,
+                        "हो गया! मैंने फ़ाइल का नाम बदलकर '${renamed.name}' कर दिया है और Downloads में भी सेव कर दिया है।",
+                        "VERIFIED_SUCCESS: Renamed file to '${renamed.name}' (vault_id=${renamed.id})."
+                    )
+                } else {
+                    ToolExecutionResult(
+                        true, name,
+                        "वॉल्ट में '$fq' से मिलती कोई फ़ाइल नहीं मिली जिसे रीनेम किया जा सके।",
+                        "FAILED: Could not find or rename file matching '$fq'."
+                    )
                 }
             }
             "create_or_edit_file" -> {
@@ -2701,13 +2729,24 @@ object MeeraTools {
             ctx.startActivity(share)
             val svc = MeeraAccessibilityService.instance
             if (svc != null) {
-                Thread.sleep(1800)
-                // Handle Android app chooser if it appeared before WhatsApp
-                val initPkg = svc.getActivePackage().orEmpty().lowercase()
-                if (initPkg == "android" || initPkg.contains("chooser") || initPkg.contains("resolver")) {
-                    if (svc.clickByText("WhatsApp") || svc.clickByText("व्हाट्सएप")) {
-                        Thread.sleep(1800)
+                // Poll up to 4.5s for WhatsApp share sheet to load (handles cold-start cleanly)
+                val waitDeadline = System.currentTimeMillis() + 4500L
+                while (System.currentTimeMillis() < waitDeadline) {
+                    val pkgNow = svc.getActivePackage().orEmpty().lowercase()
+                    if (pkgNow == "android" || pkgNow.contains("chooser") || pkgNow.contains("resolver")) {
+                        if (svc.clickByText("WhatsApp") || svc.clickByText("व्हाट्सएप")) {
+                            Thread.sleep(1500)
+                            continue
+                        }
                     }
+                    if (pkgNow.contains("whatsapp")) {
+                        val scrCheck = svc.readScreenElements(30).lowercase()
+                        if (scrCheck.contains("send to") || scrCheck.contains("frequently contacted") ||
+                            scrCheck.contains("recent chats") || scrCheck.contains("my status")) {
+                            break
+                        }
+                    }
+                    Thread.sleep(450)
                 }
 
                 val engRec = transliterateHindiToEnglish(recipient)

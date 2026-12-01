@@ -47,6 +47,32 @@ object MeeraFileStudio {
             MeeraFileVault.findFile(ctx, fileQuery)
         } else null
 
+        // Fast-path: If user only asked to rename an existing file, rename locally in <50ms (no LLM timeout)
+        val instLow = instruction.lowercase()
+        val isPureRename = sourceItem != null &&
+            (instLow.contains("rename") || instLow.contains("file name") || instLow.contains("filename") ||
+                instLow.contains("naam badal") || instLow.contains("name change") || instLow.contains("नाम बदल")) &&
+            !instLow.contains("add ") && !instLow.contains("calculate") && !instLow.contains("total")
+        if (isPureRename && sourceItem != null) {
+            val extractedFromInst = Regex("(?i)(?:rename(?:\\s+the\\s+file)?\\s+to|to)\\s+([A-Za-z0-9._-]+)")
+                .find(instruction)?.groupValues?.getOrNull(1).orEmpty()
+            val candidateName = when {
+                fileTitle.isNotBlank() && !sourceItem.name.startsWith(fileTitle, ignoreCase = true) -> fileTitle
+                extractedFromInst.isNotBlank() -> extractedFromInst
+                else -> fileTitle
+            }
+            if (candidateName.isNotBlank()) {
+                val renamed = MeeraFileVault.renameFile(ctx, sourceItem.id, candidateName)
+                if (renamed != null) {
+                    return ToolExecutionResult(
+                        true, "create_or_edit_file",
+                        "हो गया! फ़ाइल का नाम बदलकर '${renamed.name}' कर दिया है और Downloads में सेव कर दिया है।",
+                        "VERIFIED_SUCCESS: Renamed file to '${renamed.name}' (vault_id=${renamed.id})."
+                    )
+                }
+            }
+        }
+
         val taskId = MeeraBackgroundMonitor.startTask(
             title = "File Studio ($fmt):${instruction.take(36)}",
             category = "AI File Studio",
