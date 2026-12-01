@@ -154,7 +154,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         } else {
             (prefs.getMemories() + prefs.getSkills()).distinct()
         }
-        return SystemPrompt.build(prefs.persona, prefs.girlfriendMode, retrieved, appCtx, prefs)
+        val basePrompt = SystemPrompt.build(prefs.persona, prefs.girlfriendMode, retrieved, appCtx, prefs)
+        val companionAndGraph = MeeraMemoryManager.buildCompanionAndGraphPromptBlock(appCtx, queryHint)
+        return basePrompt + companionAndGraph
     }
 
     private val sleepRequested = AtomicBoolean(false)
@@ -357,6 +359,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     private fun autoLearnFromUser(text: String) {
         if (text.length < 6) return
         viewModelScope.launch(Dispatchers.IO) {
+            MeeraMemoryManager.autoLearnGraphFromText(appCtx, text)
             val fact = rest.extractMemoryFact(text, prefs.getMemories())
             if (!fact.isNullOrBlank()) {
                 prefs.addMemory(fact)
@@ -376,9 +379,10 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
                     android.widget.Toast.makeText(appCtx, "✅ Meera को मिली: ${latest.name}", android.widget.Toast.LENGTH_SHORT).show()
                 }
+                MeeraMemoryManager.recordGraphRelation(appCtx, "PERSON", "Rahul", "SHARED_FILE", "FILE", latest.name)
                 if (active && prefs.mode == Mode.LIVE && live?.ready == true) {
                     if (latest.kind == "IMAGE") MeeraFileVault.compressImageForLiveOrGemini(latest, 960)?.let { live?.sendVideoFrame(it) }
-                    live?.sendClientText("[SYSTEM NOTICE: Rahul shared file '${latest.name}' (${latest.kind}). Active Shared File in Vault. Preview: ${latest.extractedPreview.take(350)}. Confirm warmly in 1 short sentence.]", turnComplete = true)
+                    live?.sendClientText("[SYSTEM NOTICE: Rahul shared file '${latest.name}' (${latest.kind}). Active Shared File in Vault. Preview: ${latest.extractedPreview.take(350)}. Acknowledge warmly in 1–2 short sentences, mention what you noticed in it, and ask what he wants to do with it (or pitch a quick idea) before running any heavy tool.]", turnComplete = true)
                 }
             }
             if (!extraText.isNullOrBlank()) sendTextQuery(extraText, speakAloud = false)

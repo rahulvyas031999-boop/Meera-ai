@@ -25,7 +25,97 @@ data class MemoryRecord(
     val updatedAt: Long
 )
 
-private class MeeraMemoryDbHelper(ctx: Context) : SQLiteOpenHelper(ctx, "meera_memory_v1.db", null, 1) {
+data class ActiveProposal(
+    val goal: String,
+    val pitchedFeatures: String,
+    val openQuestion: String,
+    val attachedFileId: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+object MeeraProposalState {
+    private const val PREF_NAME = "meera_proposal_state_v1"
+    private const val TTL_MS = 30L * 60L * 1000L
+    @Volatile private var cached: ActiveProposal? = null
+
+    fun setProposal(
+        ctx: Context,
+        goal: String,
+        pitchedFeatures: String,
+        openQuestion: String,
+        attachedFileId: String = ""
+    ) {
+        val g = goal.trim()
+        if (g.isBlank()) return
+        val item = ActiveProposal(
+            goal = g.take(240),
+            pitchedFeatures = pitchedFeatures.trim().take(420),
+            openQuestion = openQuestion.trim().take(240),
+            attachedFileId = attachedFileId.trim().take(80),
+            updatedAt = System.currentTimeMillis()
+        )
+        cached = item
+        try {
+            ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+                .putString("goal", item.goal)
+                .putString("pitched", item.pitchedFeatures)
+                .putString("question", item.openQuestion)
+                .putString("file_id", item.attachedFileId)
+                .putLong("updated_at", item.updatedAt)
+                .apply()
+            MeeraDebugLog.log("PROPOSAL", "Saved proposal: ${item.goal.take(80)}")
+        } catch (_: Exception) {}
+    }
+
+    fun clearProposal(ctx: Context) {
+        cached = null
+        try {
+            ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+            MeeraDebugLog.log("PROPOSAL", "Cleared active proposal")
+        } catch (_: Exception) {}
+    }
+
+    fun getActive(ctx: Context): ActiveProposal? {
+        val now = System.currentTimeMillis()
+        val cur = cached ?: run {
+            try {
+                val sp = ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                val g = sp.getString("goal", "").orEmpty()
+                val ts = sp.getLong("updated_at", 0L)
+                if (g.isNotBlank() && ts > 0L) {
+                    ActiveProposal(
+                        goal = g,
+                        pitchedFeatures = sp.getString("pitched", "").orEmpty(),
+                        openQuestion = sp.getString("question", "").orEmpty(),
+                        attachedFileId = sp.getString("file_id", "").orEmpty(),
+                        updatedAt = ts
+                    ).also { cached = it }
+                } else null
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (cur != null && (now - cur.updatedAt) > TTL_MS) {
+            clearProposal(ctx)
+            return null
+        }
+        return cur
+    }
+
+    fun buildPromptBlock(ctx: Context): String {
+        val p = getActive(ctx) ?: return ""
+        val sb = StringBuilder()
+        sb.append("\n\n=== ACTIVE PENDING PROPOSAL (AWAITING RAHUL'S CONFIRMATION) ===\n")
+        sb.append("Goal: ").append(p.goal).append("\n")
+        if (p.pitchedFeatures.isNotBlank()) sb.append("Pitched Plan: ").append(p.pitchedFeatures).append("\n")
+        if (p.openQuestion.isNotBlank()) sb.append("Open Question Asked: ").append(p.openQuestion).append("\n")
+        if (p.attachedFileId.isNotBlank()) sb.append("Attached File Ref: ").append(p.attachedFileId).append("\n")
+        sb.append("Rule: If Rahul confirms ('haan', 'kar do', 'bana do', 'theek hai') or answers the open question, IMMEDIATELY execute this exact agreed plan with the right tool and then call `clear_pending_proposal`. If he changes or cancels it, update or clear the proposal.")
+        return sb.toString()
+    }
+}
+
+private class MeeraMemoryDbHelper(ctx: Context) : SQLiteOpenHelper(ctx, "meera_memory_v1.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE IF NOT EXISTS chat_messages (" +
@@ -55,6 +145,32 @@ private class MeeraMemoryDbHelper(ctx: Context) : SQLiteOpenHelper(ctx, "meera_m
                 "summary TEXT NOT NULL, " +
                 "updated_at INTEGER NOT NULL)"
         )
+
+        // Phase 2: Context & Contact Knowledge Graph tables
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS graph_nodes (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "type TEXT NOT NULL, " +
+                "name TEXT NOT NULL, " +
+                "norm_name TEXT NOT NULL, " +
+                "meta_json TEXT NOT NULL DEFAULT '{}', " +
+                "updated_at INTEGER NOT NULL, " +
+                "UNIQUE(type, norm_name))"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_graph_nodes_norm ON graph_nodes(norm_name)")
+
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS graph_edges (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, " +
+                "from_id INTEGER NOT NULL, " +
+                "relation TEXT NOT NULL, " +
+                "to_id INTEGER NOT NULL, " +
+                "weight INTEGER NOT NULL DEFAULT 1, " +
+                "updated_at INTEGER NOT NULL, " +
+                "UNIQUE(from_id, relation, to_id))"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_graph_edges_from ON graph_edges(from_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_graph_edges_to ON graph_edges(to_id)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -65,6 +181,7 @@ private class MeeraMemoryDbHelper(ctx: Context) : SQLiteOpenHelper(ctx, "meera_m
 object MeeraMemoryManager {
     @Volatile private var dbHelper: MeeraMemoryDbHelper? = null
     @Volatile private var migrated = false
+    @Volatile private var graphSeeded = false
 
     private val http = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -319,6 +436,198 @@ object MeeraMemoryManager {
             }
         } catch (_: Exception) {}
         return out
+    }
+
+    // ==================== 4. PHASE 2: CONTEXT & CONTACT KNOWLEDGE GRAPH ====================
+
+    fun seedDefaultGraphIfNeeded(ctx: Context) {
+        if (graphSeeded) return
+        graphSeeded = true
+        try {
+            val c = db(ctx).rawQuery("SELECT COUNT(*) FROM graph_nodes", null)
+            val count = c.use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            if (count == 0) {
+                recordGraphRelation(ctx, "PERSON", "Rahul", "PREFERS_STYLE", "PREF", "Clean industrial Excel/PDF with 0.00 alignment & Total/Average")
+                recordGraphRelation(ctx, "PERSON", "Rahul", "COMPANION_MODE", "PREF", "Pitch plan & clarify before heavy/ambiguous tasks")
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun upsertGraphNode(ctx: Context, type: String, name: String, metaJson: String = "{}"): Long {
+        val cleanType = type.trim().uppercase(Locale.ROOT).ifBlank { "ENTITY" }.take(24)
+        val cleanName = name.trim().take(120)
+        if (cleanName.length < 2) return -1L
+        val norm = cleanName.lowercase(Locale.ROOT)
+        val now = System.currentTimeMillis()
+        return try {
+            val database = db(ctx)
+            val cur = database.rawQuery(
+                "SELECT id FROM graph_nodes WHERE type = ? AND norm_name = ? LIMIT 1",
+                arrayOf(cleanType, norm)
+            )
+            val existingId = cur.use { if (it.moveToFirst()) it.getLong(0) else -1L }
+            if (existingId > 0L) {
+                val cv = ContentValues().apply {
+                    put("name", cleanName)
+                    if (metaJson.isNotBlank() && metaJson != "{}") put("meta_json", metaJson.take(400))
+                    put("updated_at", now)
+                }
+                database.update("graph_nodes", cv, "id = ?", arrayOf(existingId.toString()))
+                existingId
+            } else {
+                val cv = ContentValues().apply {
+                    put("type", cleanType)
+                    put("name", cleanName)
+                    put("norm_name", norm)
+                    put("meta_json", metaJson.ifBlank { "{}" }.take(400))
+                    put("updated_at", now)
+                }
+                database.insertWithOnConflict("graph_nodes", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+        } catch (e: Exception) {
+            MeeraDebugLog.log("GRAPH_DB", "upsertGraphNode error: ${e.message}")
+            -1L
+        }
+    }
+
+    fun recordGraphRelation(
+        ctx: Context,
+        fromType: String,
+        fromName: String,
+        relation: String,
+        toType: String,
+        toName: String,
+        fromMeta: String = "{}",
+        toMeta: String = "{}"
+    ): Boolean {
+        val rel = relation.trim().uppercase(Locale.ROOT).replace(Regex("[^A-Z0-9_]+"), "_").trim('_').take(40)
+        if (rel.isBlank()) return false
+        val fromId = upsertGraphNode(ctx, fromType, fromName, fromMeta)
+        val toId = upsertGraphNode(ctx, toType, toName, toMeta)
+        if (fromId <= 0L || toId <= 0L) return false
+        val now = System.currentTimeMillis()
+        return try {
+            val database = db(ctx)
+            val cur = database.rawQuery(
+                "SELECT id, weight FROM graph_edges WHERE from_id = ? AND relation = ? AND to_id = ? LIMIT 1",
+                arrayOf(fromId.toString(), rel, toId.toString())
+            )
+            var edgeId = -1L
+            var weight = 0
+            cur.use {
+                if (it.moveToFirst()) {
+                    edgeId = it.getLong(0)
+                    weight = it.getInt(1)
+                }
+            }
+            if (edgeId > 0L) {
+                val cv = ContentValues().apply {
+                    put("weight", (weight + 1).coerceAtMost(99))
+                    put("updated_at", now)
+                }
+                database.update("graph_edges", cv, "id = ?", arrayOf(edgeId.toString()))
+            } else {
+                val cv = ContentValues().apply {
+                    put("from_id", fromId)
+                    put("relation", rel)
+                    put("to_id", toId)
+                    put("weight", 1)
+                    put("updated_at", now)
+                }
+                database.insertWithOnConflict("graph_edges", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            true
+        } catch (e: Exception) {
+            MeeraDebugLog.log("GRAPH_DB", "recordGraphRelation error: ${e.message}")
+            false
+        }
+    }
+
+    fun queryGraphContext(ctx: Context, queryHint: String = "", limit: Int = 10): List<String> {
+        seedDefaultGraphIfNeeded(ctx)
+        val out = ArrayList<Pair<String, Int>>()
+        val qTokens = tokenize(queryHint)
+        try {
+            val sql = "SELECT n1.type, n1.name, e.relation, n2.type, n2.name, e.weight, e.updated_at " +
+                "FROM graph_edges e " +
+                "JOIN graph_nodes n1 ON e.from_id = n1.id " +
+                "JOIN graph_nodes n2 ON e.to_id = n2.id " +
+                "ORDER BY e.weight DESC, e.updated_at DESC LIMIT 80"
+            val c = db(ctx).rawQuery(sql, null)
+            c.use {
+                while (it.moveToNext()) {
+                    val t1 = it.getString(0)
+                    val n1 = it.getString(1)
+                    val rel = it.getString(2)
+                    val t2 = it.getString(3)
+                    val n2 = it.getString(4)
+                    val weight = it.getInt(5)
+                    val line = "[$t1] $n1 --($rel)--> [$t2] $n2"
+                    var score = weight * 2
+                    if (qTokens.isNotEmpty()) {
+                        val rowTokens = tokenize("$n1 $rel $n2")
+                        val matches = qTokens.count { qt -> rowTokens.any { rt -> rt == qt || (qt.length >= 4 && rt.contains(qt)) } }
+                        score += matches * 25
+                    }
+                    out.add(line to score)
+                }
+            }
+        } catch (e: Exception) {
+            MeeraDebugLog.log("GRAPH_DB", "queryGraphContext error: ${e.message}")
+        }
+        return out.sortedByDescending { it.second }.take(limit).map { it.first }
+    }
+
+    fun autoLearnGraphFromText(ctx: Context, text: String) {
+        val clean = text.trim()
+        if (clean.length < 6) return
+        val low = clean.lowercase(Locale.ROOT)
+        try {
+            val phoneMatch = Regex("(?:\\+91[\\s-]?)?([6-9]\\d{9})").find(clean)
+            if (phoneMatch != null) {
+                val digits = phoneMatch.groupValues[1]
+                val isSelf = low.contains("mera") || low.contains("my number") || low.contains("मेरा") || low.contains("खुद")
+                if (isSelf) {
+                    recordGraphRelation(ctx, "PERSON", "Rahul", "SELF_NUMBER", "CONTACT", "+91 $digits")
+                } else {
+                    recordGraphRelation(ctx, "PERSON", "Rahul", "KNOWN_NUMBER", "CONTACT", "+91 $digits")
+                }
+            }
+            if (low.contains("weight") || low.contains("वजन") || low.contains("cotton") || low.contains("register")) {
+                recordGraphRelation(ctx, "PERSON", "Rahul", "WORKS_ON", "WORK", "Weight & Cotton Register")
+                if (low.contains("0.00") || low.contains("decimal") || low.contains("total") || low.contains("average") || low.contains("align")) {
+                    recordGraphRelation(ctx, "WORK", "Weight & Cotton Register", "FORMAT_PREF", "PREF", "Aligned table, 0.00 decimals, Total & Average")
+                }
+            }
+            val grpMatch = Regex("(?i)([A-Za-z0-9\\u0900-\\u097F _-]{2,28})\\s+(?:group|ग्रुप)").find(clean)
+            if (grpMatch != null) {
+                val grpName = grpMatch.groupValues[1].trim()
+                if (grpName.length >= 2 && !grpName.lowercase(Locale.ROOT).startsWith("whatsapp")) {
+                    recordGraphRelation(ctx, "PERSON", "Rahul", "MEMBER_OF", "GROUP", grpName)
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun buildCompanionAndGraphPromptBlock(ctx: Context, queryHint: String = ""): String {
+        val graphLines = queryGraphContext(ctx, queryHint, limit = 10)
+        val sb = StringBuilder()
+        sb.append("\n\n=== CONTEXT & CONTACT KNOWLEDGE GRAPH (SQLite) ===\n")
+        if (graphLines.isEmpty()) {
+            sb.append("(Graph empty yet — use `save_context_graph_relation` when Rahul mentions important contacts, groups, work projects, or formatting preferences.)\n")
+        } else {
+            graphLines.forEach { sb.append("• ").append(it).append("\n") }
+        }
+        sb.append("\n=== COMPANION CO-PILOT LOOP (MAYA-STYLE UNDERSTAND -> PITCH -> CLARIFY -> EXECUTE) ===\n")
+        sb.append("1. PATH A — FAST ATOMIC ACTIONS (ZERO FRICTION): For simple, unambiguous commands (e.g., open app, play YouTube song, set call reminder, rename file, check battery/time, read screen), execute IMMEDIATELY without asking extra questions.\n")
+        sb.append("2. PATH B — CO-PILOT LOOP (FOR DATA, FILES, REPORTS, CODING, CREATIVE OR AMBIGUOUS TASKS):\n")
+        sb.append("   a) INSPECT & UNDERSTAND FIRST: Look at the Context Graph and any shared file preview so you genuinely understand WHAT the data is and WHY Rahul gave it.\n")
+        sb.append("   b) PROACTIVE PITCH (MAYA-STYLE): Before blindly firing heavy creation tools when details are open-ended or missing, pitch your upgrade idea in 2–3 crisp, enthusiastic sentences (e.g., 'Main sirf simple sheet nahi banaungi — isme clean header, 0.00 alignment, auto Total/Average aur summary bhi add karungi').\n")
+        sb.append("   c) SMART CLARIFY: Ask at most 1–2 short, focused questions for genuinely missing details (like party name, date header, PDF+Excel both, or design choice), and call `save_pending_proposal` so you remember the exact plan.\n")
+        sb.append("   d) CONFIRM -> EXECUTE -> CLEAR: If Rahul already gave complete explicit instructions OR says 'haan bana do / direct bana do', execute immediately without stalling, and call `clear_pending_proposal` once done.\n")
+        sb.append("3. NEVER give raw Markdown table excuses like 'copy-paste into Excel' when Rahul asks for a file — always use `create_or_edit_file` once confirmed.")
+        sb.append(MeeraProposalState.buildPromptBlock(ctx))
+        return sb.toString()
     }
 
     private fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())

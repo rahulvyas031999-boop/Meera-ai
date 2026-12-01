@@ -549,6 +549,45 @@ object MeeraTools {
         )
         funcs.put(
             JSONObject()
+                .put("name", "save_pending_proposal")
+                .put("description", "Save a Maya-style pitched plan and clarifying question while waiting for Rahul's confirmation so you remember the exact agreed plan in the next turn.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("goal", JSONObject().put("type", "STRING").put("description", "What Rahul wants to build or generate"))
+                        .put("pitched_features", JSONObject().put("type", "STRING").put("description", "2-4 key features/improvements you pitched"))
+                        .put("open_question", JSONObject().put("type", "STRING").put("description", "Short clarifying question awaiting Rahul's answer"))
+                        .put("attached_file_id", JSONObject().put("type", "STRING").put("description", "Optional shared file name or vault ID")))
+                    .put("required", JSONArray().put("goal").put("pitched_features")))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "clear_pending_proposal")
+                .put("description", "Clear the active pending proposal once it has been executed or cancelled.")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "save_context_graph_relation")
+                .put("description", "Save a structured relationship into Meera's SQLite Context & Contact Graph (e.g., PERSON Rahul --SELF_NUMBER--> CONTACT +91..., WORK Weight Register --FORMAT_PREF--> PREF 0.00 decimals).")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("from_type", JSONObject().put("type", "STRING").put("description", "PERSON, GROUP, WORK, FILE, PREF, or CONTACT"))
+                        .put("from_name", JSONObject().put("type", "STRING").put("description", "Source entity name"))
+                        .put("relation", JSONObject().put("type", "STRING").put("description", "Relationship label, e.g. SELF_NUMBER, FORMAT_PREF, USUALLY_SENT_TO, MEMBER_OF"))
+                        .put("to_type", JSONObject().put("type", "STRING").put("description", "PERSON, GROUP, WORK, FILE, PREF, or CONTACT"))
+                        .put("to_name", JSONObject().put("type", "STRING").put("description", "Target entity name")))
+                    .put("required", JSONArray().put("from_type").put("from_name").put("relation").put("to_type").put("to_name")))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "query_context_graph")
+                .put("description", "Search Meera's SQLite Context & Contact Graph for relationships about a person, contact, group, file, or work project.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("query", JSONObject().put("type", "STRING").put("description", "Entity or topic to look up (leave empty for top graph links)"))))
+        )
+        funcs.put(
+            JSONObject()
                 .put("name", "look_through_camera")
                 .put("description", "Automatically open Meera's live floating camera HUD, capture a live frame, stream it, and see/describe what is visible. Use camera='front' when user asks 'kya tum mujhe dekh pa rahi ho?', 'main kaisa lag raha hoon?', or about themselves; use camera='back' when user asks 'mere samne kya hai?', 'ye kya hai?', or to read/see objects in front.")
                 .put("parameters", JSONObject().put("type", "OBJECT")
@@ -1231,6 +1270,45 @@ object MeeraTools {
                         ToolExecutionResult(true, name, "अलार्म सेट करने में दिक्कत आई।", "FAILED: AlarmManager scheduling error.")
                     }
                 }
+            }
+            "save_pending_proposal" -> {
+                val g = args.optString("goal", "").trim()
+                val pf = args.optString("pitched_features", "").trim()
+                val q = args.optString("open_question", "").trim()
+                val fid = args.optString("attached_file_id", "").trim()
+                MeeraProposalState.setProposal(ctx, g, pf, q, fid)
+                ToolExecutionResult(
+                    true, name, "",
+                    "VERIFIED_SUCCESS: Pending proposal saved. Now present your brief Maya-style pitch and clarifying question warmly to Rahul."
+                )
+            }
+            "clear_pending_proposal" -> {
+                MeeraProposalState.clearProposal(ctx)
+                ToolExecutionResult(true, name, "", "VERIFIED_SUCCESS: Active pending proposal cleared.")
+            }
+            "save_context_graph_relation" -> {
+                val ft = args.optString("from_type", "ENTITY").trim()
+                val fn = args.optString("from_name", "").trim()
+                val rel = args.optString("relation", "RELATED_TO").trim()
+                val tt = args.optString("to_type", "ENTITY").trim()
+                val tn = args.optString("to_name", "").trim()
+                val ok = MeeraMemoryManager.recordGraphRelation(ctx, ft, fn, rel, tt, tn)
+                if (ok) {
+                    ToolExecutionResult(
+                        true, name, "",
+                        "VERIFIED_SUCCESS: Saved graph relation [$ft] $fn --($rel)--> [$tt] $tn."
+                    )
+                } else {
+                    ToolExecutionResult(true, name, "", "FAILED: Invalid graph relation parameters.")
+                }
+            }
+            "query_context_graph" -> {
+                val q = args.optString("query", "").trim()
+                val rows = MeeraMemoryManager.queryGraphContext(ctx, q, limit = 12)
+                val body = if (rows.isEmpty()) "(No matching graph links found)" else rows.joinToString("
+")
+                ToolExecutionResult(true, name, "", "VERIFIED_SUCCESS: Context Graph results:
+$body")
             }
             "manage_daily_task" -> {
                 val act = args.optString("action", "list").trim().lowercase()
