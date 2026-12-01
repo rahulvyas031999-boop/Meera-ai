@@ -1305,10 +1305,8 @@ object MeeraTools {
             "query_context_graph" -> {
                 val q = args.optString("query", "").trim()
                 val rows = MeeraMemoryManager.queryGraphContext(ctx, q, limit = 12)
-                val body = if (rows.isEmpty()) "(No matching graph links found)" else rows.joinToString("
-")
-                ToolExecutionResult(true, name, "", "VERIFIED_SUCCESS: Context Graph results:
-$body")
+                val body = if (rows.isEmpty()) "(No matching graph links found)" else rows.joinToString("\n")
+                ToolExecutionResult(true, name, "", "VERIFIED_SUCCESS: Context Graph results:\n$body")
             }
             "manage_daily_task" -> {
                 val act = args.optString("action", "list").trim().lowercase()

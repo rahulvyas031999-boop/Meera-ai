@@ -1,4 +1,5 @@
 package com.meraai.app
+import androidx.compose.foundation.layout.heightIn
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -916,6 +917,13 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
         Modifier.fillMaxSize().padding(horizontal = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        Column(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -983,7 +991,7 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
             }
         }
 
-        Spacer(Modifier.weight(0.55f))
+        Spacer(Modifier.height(10.dp))
 
         MeeraHudOrbStage(
             ui = ui,
@@ -1038,7 +1046,10 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
             }
         }
 
-        Spacer(Modifier.weight(0.45f))
+        Spacer(Modifier.height(10.dp))
+        }
+
+        Spacer(Modifier.height(6.dp))
 
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -1060,7 +1071,10 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
             color = p.card,
             shape = RoundedCornerShape(28.dp),
             shadowElevation = if (p.isDark) 0.dp else 3.dp,
-            modifier = Modifier.fillMaxWidth().border(1.dp, p.cardBorder, RoundedCornerShape(28.dp))
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 54.dp)
+                .border(1.dp, p.cardBorder, RoundedCornerShape(28.dp))
         ) {
             Row(
                 Modifier.padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
