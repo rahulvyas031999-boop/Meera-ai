@@ -723,6 +723,56 @@ class MeeraAccessibilityService : AccessibilityService() {
         return false
     }
 
+    /**
+     * Clicks a real recipient row inside WhatsApp's "Send to..." share picker:
+     * - Strictly ignores editable nodes and top search bar (y <= 250) so it NEVER clicks the search text itself.
+     * - Normalizes phone digits (+91 97990 32898 == 9799032898) and matches "(You)" self-chat rows.
+     */
+    fun clickWhatsAppShareRecipientRow(recipient: String, altName: String = "", allowSelfChat: Boolean = false): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val q1 = recipient.trim().lowercase()
+        val q2 = altName.trim().lowercase()
+        val targetDigits = recipient.filter { it.isDigit() }.let { if (it.length > 10) it.takeLast(10) else it }
+        val isPhoneQuery = targetDigits.length >= 7
+
+        val candidates = ArrayList<Triple<AccessibilityNodeInfo, Rect, Int>>()
+        fun walk(n: AccessibilityNodeInfo?) {
+            if (n == null) return
+            if (n.isVisibleToUser && !n.isEditable) {
+                val r = Rect()
+                n.getBoundsInScreen(r)
+                if (r.top > 250 && r.width() > 90 && r.height() in 20..280) {
+                    val rawText = "${n.text ?: ""} ${n.contentDescription ?: ""}".trim()
+                    val low = rawText.lowercase()
+                    if (rawText.isNotEmpty() && !low.startsWith("search") && low != "my status" && low != "मेरा स्टेटस") {
+                        var score = 0
+                        if (isPhoneQuery) {
+                            val nodeDigits = rawText.filter { it.isDigit() }
+                            if (nodeDigits.endsWith(targetDigits) || nodeDigits.contains(targetDigits)) {
+                                score += 200
+                            }
+                        }
+                        if (q1.length >= 2 && low.contains(q1)) score += 150
+                        if (q2.length >= 2 && low.contains(q2)) score += 140
+                        if (allowSelfChat && (low.contains("(you)") || low.contains("message yourself") || low.contains("(आप)"))) {
+                            score += 130
+                        }
+                        if (score > 0) {
+                            val finalScore = score * 10 - (r.top / 40) + (if (r.width() > 350) 20 else 0)
+                            candidates.add(Triple(n, r, finalScore))
+                        }
+                    }
+                }
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i))
+        }
+        walk(root)
+
+        val best = candidates.maxByOrNull { it.third } ?: return false
+        if (performClickOnNode(best.first)) return true
+        return tapCoordinates(best.second.exactCenterX(), best.second.exactCenterY())
+    }
+
     /** Wait until WhatsApp chat input box or Send button is actually open on screen */
     fun waitForWhatsAppChatOpen(timeoutSeconds: Int = 7): Boolean {
         val deadline = System.currentTimeMillis() + (timeoutSeconds * 1000L)

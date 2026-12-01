@@ -2696,36 +2696,78 @@ object MeeraTools {
                 clipData = android.content.ClipData.newRawUri(fileName, fileUri)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            // Pause edge overlay so Vivo/Android "Display over other apps" popup never blocks WhatsApp file picker
+            MeeraOverlayService.stop(ctx)
             ctx.startActivity(share)
             val svc = MeeraAccessibilityService.instance
             if (svc != null) {
-                Thread.sleep(1900)
-                val engRec = transliterateHindiToEnglish(recipient)
-                var picked = svc.clickByText(recipient) || svc.clickByText(engRec)
-                if (!picked) {
-                    if (svc.clickByText("Search") || svc.clickByText("खोजें")) {
-                        Thread.sleep(500)
-                        svc.inputText(engRec, autoSend = false)
-                        Thread.sleep(1100)
-                        picked = svc.clickByText(engRec) || svc.clickByText(recipient)
+                Thread.sleep(1800)
+                // Handle Android app chooser if it appeared before WhatsApp
+                val initPkg = svc.getActivePackage().orEmpty().lowercase()
+                if (initPkg == "android" || initPkg.contains("chooser") || initPkg.contains("resolver")) {
+                    if (svc.clickByText("WhatsApp") || svc.clickByText("व्हाट्सएप")) {
+                        Thread.sleep(1800)
                     }
                 }
+
+                val engRec = transliterateHindiToEnglish(recipient)
+                val recLow = recipient.lowercase()
+                val isSelfTarget = recLow.contains("rahul") || recLow.contains("राहुल") ||
+                    recLow.contains("my number") || recLow.contains("मेरा नंबर") ||
+                    recLow.contains("yourself") || recLow.contains("खुद") ||
+                    recipient.filter { it.isDigit() }.endsWith("9799032898")
+
+                var picked = svc.clickWhatsAppShareRecipientRow(recipient, engRec, allowSelfChat = isSelfTarget)
+                if (!picked) {
+                    val searchOpened = svc.clickByText("Search") || svc.clickByText("खोजें")
+                    if (searchOpened) {
+                        Thread.sleep(550)
+                        val searchQuery = if (recipient.filter { it.isDigit() }.length >= 7) {
+                            recipient.filter { it.isDigit() }.takeLast(10)
+                        } else {
+                            engRec.ifBlank { recipient }
+                        }
+                        svc.inputText(searchQuery, autoSend = false)
+                        Thread.sleep(1300)
+                        picked = svc.clickWhatsAppShareRecipientRow(recipient, engRec, allowSelfChat = isSelfTarget)
+                    }
+                }
+
                 if (picked) {
-                    Thread.sleep(1000)
-                    svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
-                    Thread.sleep(1300)
-                    svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
-                    return ToolExecutionResult(
-                        true, "send_file_on_whatsapp",
-                        "हो गया! मैंने '$fileName' फाइल को '$recipient' में भेज दिया है।",
-                        "VERIFIED_SUCCESS: Shared file '$fileName' to '$recipient' on WhatsApp."
-                    )
+                    Thread.sleep(950)
+                    // Stage 1 Send: Green Send/Next FAB on the "Send to..." picker
+                    val firstSend = svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें") || svc.clickByText("Next")
+                    if (firstSend) {
+                        Thread.sleep(1400)
+                        // Stage 2 Send: Confirm dialog ("Send <file> to <contact>?") or Media/Document preview Send button
+                        val midScr = svc.readScreenElements(45).lowercase()
+                        val stillOnPicker = midScr.contains("send to...") || midScr.contains("frequently contacted")
+                        if (!stillOnPicker) {
+                            val needsSecondSend = midScr.contains("add a caption") || midScr.contains("कैप्शन") ||
+                                midScr.contains("send ") || midScr.contains("cancel") || midScr.contains("रद्द")
+                            if (needsSecondSend) {
+                                svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
+                                Thread.sleep(1200)
+                            }
+                            val finalScr = svc.readScreenElements(35).lowercase()
+                            val confirmedSent = !finalScr.contains("send to...") &&
+                                !finalScr.contains("frequently contacted") &&
+                                !finalScr.contains("add a caption")
+                            if (confirmedSent) {
+                                return ToolExecutionResult(
+                                    true, "send_file_on_whatsapp",
+                                    "हो गया! मैंने '$fileName' फाइल को '$recipient' पर भेज दिया है और वेरीफाई भी कर लिया है।",
+                                    "VERIFIED_SUCCESS: Verified and sent file '$fileName' to '$recipient' on WhatsApp."
+                                )
+                            }
+                        }
+                    }
                 }
             }
             ToolExecutionResult(
                 true, "send_file_on_whatsapp",
-                "मैंने '$fileName' फाइल WhatsApp में खोल दी है, कृपया '$recipient' चुनकर सेंड कर दें।",
-                "PARTIAL: Opened WhatsApp share sheet with file '$fileName'."
+                "मैंने '$fileName' फाइल WhatsApp में खोल दी है, पर ऑटो-सेंड वेरीफाई नहीं हो पाया—कृपया '$recipient' चुनकर सेंड दबा दें।",
+                "PARTIAL: Opened WhatsApp share sheet with '$fileName', but recipient selection or final Send was NOT verified. Tell Rahul honestly."
             )
         } catch (e: Exception) {
             ToolExecutionResult(true, "send_file_on_whatsapp", "फाइल भेजने में दिक्कत आई: ${e.message}", "ERROR: ${e.message}")
