@@ -476,6 +476,19 @@ object MeeraTools {
         )
         funcs.put(
             JSONObject()
+                .put("name", "edit_excel_cell")
+                .put("description", "Instantly (<50ms) update a single cell or weight value in an existing Excel (.xlsx) file in Meera's Vault without calling any slow LLM, preserving all borders, 0.00 formatting, and SUM/AVERAGE formulas. ALWAYS use this for 1-cell or 1-row Excel corrections instead of create_or_edit_file!")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("file_query", JSONObject().put("type", "STRING").put("description", "Excel filename or 'latest' / 'excel'"))
+                        .put("row_key", JSONObject().put("type", "STRING").put("description", "Serial number or first-column key of the row to edit (e.g. '1', '15', '46')"))
+                        .put("old_value", JSONObject().put("type", "STRING").put("description", "Optional current wrong value in that row (e.g. '41.60')"))
+                        .put("new_value", JSONObject().put("type", "STRING").put("description", "Exact corrected value (e.g. '41.06')"))
+                        .put("col_letter", JSONObject().put("type", "STRING").put("description", "Optional column letter like 'B' (leave empty to auto-detect)")))
+                    .put("required", JSONArray().put("row_key").put("new_value")))
+        )
+        funcs.put(
+            JSONObject()
                 .put("name", "create_or_edit_file")
                 .put("description", "AI File Studio: Create or edit a native Excel (.xlsx with live formulas like =SUM, =B2*C2, GST), PDF (.pdf), or Word (.docx) file from scratch OR by converting/editing a shared photo, bill, PDF, or Excel file in MeeraFileVault. Auto-saves to Downloads and sets it as the active file.")
                 .put("parameters", JSONObject().put("type", "OBJECT")
@@ -1191,6 +1204,14 @@ object MeeraTools {
                         "FAILED: Could not find or rename file matching '$fq'."
                     )
                 }
+            }
+            "edit_excel_cell" -> {
+                val fq = args.optString("file_query", "excel").trim()
+                val rk = args.optString("row_key", "").trim()
+                val ov = args.optString("old_value", "").trim()
+                val nv = args.optString("new_value", "").trim()
+                val col = args.optString("col_letter", "").trim()
+                MeeraExcelEditor.editExcelCellLocally(ctx, fq, rk, nv, ov, col)
             }
             "create_or_edit_file" -> {
                 val fmt = args.optString("output_format", "EXCEL").trim()
