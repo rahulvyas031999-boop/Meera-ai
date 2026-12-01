@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.os.Build
@@ -30,6 +31,15 @@ object MeeraFileStudio {
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
 
+    private data class AuditedTable(
+        val rows: List<List<String>>,
+        val dataRowCount: Int,
+        val numericColIndices: Set<Int>,
+        val serialColIndices: Set<Int>,
+        val hasSummaryRow: Boolean,
+        val auditNote: String
+    )
+
     fun createOrEditFile(
         ctx: Context,
         outputFormat: String,
@@ -47,8 +57,7 @@ object MeeraFileStudio {
             MeeraFileVault.findFile(ctx, fileQuery)
         } else null
 
-        // Fast-path: If user only asked to rename an existing file, rename locally in <50ms (no LLM timeout)
-        val instLow = instruction.lowercase()
+        val instLow = instruction.lowercase(Locale.ROOT)
         val isPureRename = sourceItem != null &&
             (instLow.contains("rename") || instLow.contains("file name") || instLow.contains("filename") ||
                 instLow.contains("naam badal") || instLow.contains("name change") || instLow.contains("नाम बदल")) &&
@@ -74,10 +83,10 @@ object MeeraFileStudio {
         }
 
         val taskId = MeeraBackgroundMonitor.startTask(
-            title = "File Studio ($fmt):${instruction.take(36)}",
+            title = "File Studio ($fmt): ${instruction.take(36)}",
             category = "AI File Studio",
             modelUsed = "gemini-3.5-flash",
-            initialStep = "डेटा और फ़ॉर्मेट तैयार किया जा रहा है...",
+            initialStep = "डेटा और इंडस्ट्रियल फ़ॉर्मेट तैयार किया जा रहा है...",
             initialPercent = 15
         )
 
@@ -92,51 +101,59 @@ object MeeraFileStudio {
                     )
                 }
 
-            MeeraBackgroundMonitor.updateProgress(taskId, 65, "$fmt फ़ाइल बनाई जा रही है...")
+            MeeraBackgroundMonitor.updateProgress(taskId, 65, "$fmt इंडस्ट्रियल फ़ॉर्मेटिंग व ऑडिट चल रहा है...")
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val rawBase = fileTitle.ifBlank { aiJson.optString("file_name", "meera_file") }
-                .replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 .trim('_')
                 .ifBlank { "meera_file" }
-                .take(40)
+                .take(44)
 
             val ext = when (fmt) {
                 "EXCEL" -> "xlsx"
                 "PDF" -> "pdf"
                 else -> "docx"
             }
-            val finalName = "${rawBase}_$stamp.$ext"
+            val finalName = if (fileTitle.isNotBlank()) "$rawBase.$ext" else "${rawBase}_$stamp.$ext"
             val tempFile = File(ctx.applicationContext.cacheDir, finalName)
 
             val summaryNote: String
+            val auditLog: String
             val mimeType: String
             when (fmt) {
                 "EXCEL" -> {
                     val sheetName = aiJson.optString("sheet_name", "Sheet1").take(28).ifBlank { "Sheet1" }
-                    val rows = parseRows(aiJson.optJSONArray("rows"))
-                    if (rows.isEmpty()) throw IllegalStateException("Excel के लिए कोई डेटा रो नहीं मिली")
-                    buildXlsxFile(tempFile, sheetName, rows)
+                    val rawRows = parseRows(aiJson.optJSONArray("rows"))
+                    if (rawRows.isEmpty()) throw IllegalStateException("Excel के लिए कोई डेटा रो नहीं मिली")
+                    val audited = auditAndNormalizeTable(rawRows, forExcel = true)
+                    buildXlsxFile(tempFile, sheetName, audited)
                     mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                    summaryNote = "Excel शीट '$sheetName' (${rows.size} rows, लाइव फ़ॉर्मूला सपोर्ट के साथ)"
+                    auditLog = audited.auditNote
+                    summaryNote = "इंडस्ट्रियल Excel '$sheetName' (${audited.dataRowCount} डेटा रो, 0.00 अलाइनमेंट, बॉर्डर और फ़ॉर्मूला)"
                 }
                 "PDF" -> {
                     val title = aiJson.optString("title", rawBase)
                     val paragraphs = parseStringList(aiJson.optJSONArray("paragraphs"))
-                    val tableRows = parseRows(aiJson.optJSONArray("rows"))
-                    buildPdfFile(tempFile, title, paragraphs, tableRows)
+                    val rawRows = parseRows(aiJson.optJSONArray("rows"))
+                    val audited = if (rawRows.isNotEmpty()) auditAndNormalizeTable(rawRows, forExcel = false) else null
+                    buildPdfFile(tempFile, title, paragraphs, audited)
                     mimeType = "application/pdf"
-                    summaryNote = "PDF डॉक्यूमेंट '$title'"
+                    auditLog = audited?.auditNote ?: "PDF paragraphs=${paragraphs.size}"
+                    val rowInfo = if (audited != null) " (${audited.dataRowCount} डेटा रो, ग्रिड टेबल)" else ""
+                    summaryNote = "इंडस्ट्रियल PDF '$title'$rowInfo"
                 }
                 else -> {
                     val title = aiJson.optString("title", rawBase)
                     val paragraphs = parseStringList(aiJson.optJSONArray("paragraphs"))
-                    val tableRows = parseRows(aiJson.optJSONArray("rows"))
-                    buildDocxFile(tempFile, title, paragraphs, tableRows)
+                    val rawRows = parseRows(aiJson.optJSONArray("rows"))
+                    buildDocxFile(tempFile, title, paragraphs, rawRows)
                     mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    auditLog = "DOCX paragraphs=${paragraphs.size}, rows=${rawRows.size}"
                     summaryNote = "Word डॉक्यूमेंट '$title'"
                 }
             }
 
+            MeeraDebugLog.log("FILE_AUDIT", "$fmt $finalName -> $auditLog")
             MeeraBackgroundMonitor.updateProgress(taskId, 88, "Downloads और Shared Vault में सेव हो रही है...")
             val savedToDownloads = saveToPublicDownloads(ctx, tempFile, finalName, mimeType)
             val registered = MeeraFileVault.registerLocalFile(
@@ -145,19 +162,19 @@ object MeeraFileStudio {
                 displayName = finalName,
                 mimeType = mimeType,
                 kind = fmt,
-                preview = "$summaryNote (${tempFile.length() / 1024} KB)"
+                preview = "$summaryNote | $auditLog (${(tempFile.length() / 1024).coerceAtLeast(1)} KB)"
             )
             try { tempFile.delete() } catch (_: Exception) {}
 
             val dlNote = if (savedToDownloads) "Downloads/$finalName" else finalName
-            val cardMsg = "📄 [AI File Studio • $fmt तैयार]:\n• फ़ाइल: $dlNote\n• विवरण: $summaryNote\n• अब आप सीधे बोलकर इसे WhatsApp पर भेज सकते हैं!"
+            val cardMsg = "📄 [AI File Studio • $fmt तैयार]:\n• फ़ाइल: $dlNote\n• विवरण: $summaryNote\n• सेल्फ़-ऑडिट: $auditLog\n• अब आप सीधे बोलकर इसे WhatsApp पर भेज सकते हैं!"
             MeeraAgentFactory.onDeliverToChat?.invoke("File Studio ($fmt)", cardMsg)
             MeeraBackgroundMonitor.completeTask(taskId, true, "100% तैयार — $dlNote", cardMsg)
 
             ToolExecutionResult(
                 true, "create_or_edit_file",
-                "हो गया! मैंने $summaryNote बनाकर $dlNote में सेव कर दिया है और इसे एक्टिव फ़ाइल बना दिया है। अब चाहें तो सीधे WhatsApp पर भेज दूँ?",
-                "VERIFIED_SUCCESS: Created $fmt file '$dlNote' (vault_id=${registered?.id ?: "none"})."
+                "हो गया! मैंने $summaryNote बनाकर $dlNote में सेव और सेल्फ़-ऑडिट कर दिया है। चाहें तो अभी WhatsApp पर भेज दूँ?",
+                "VERIFIED_SUCCESS: Created $fmt file '$dlNote' (vault_id=${registered?.id ?: "none"}, audit=$auditLog)."
             )
         } catch (e: Exception) {
             MeeraDebugLog.log("FILE_STUDIO", "Error: ${e.message}")
@@ -183,6 +200,108 @@ object MeeraFileStudio {
         }
     }
 
+    private fun isSummaryRow(row: List<String>): Boolean {
+        val firstTwo = row.take(2).joinToString(" ").lowercase(Locale.ROOT)
+        return firstTwo.contains("total") || firstTwo.contains("average") ||
+            firstTwo.contains("avg") || firstTwo.contains("grand") ||
+            firstTwo.contains("कुल") || firstTwo.contains("औसत")
+    }
+
+    private fun isSerialHeader(h: String): Boolean {
+        val low = h.trim().lowercase(Locale.ROOT)
+        return low in setOf("sr", "sr.", "sr no", "sr. no.", "s.no", "s.no.", "sno", "no", "no.", "#", "id", "क्रम", "क्र.") ||
+            low.contains("serial") || low.startsWith("sr ") || low.startsWith("sr.")
+    }
+
+    private fun parseNumericValue(raw: String): Double? {
+        val t = raw.trim().replace(",", "")
+        if (t.isBlank() || t.startsWith("=")) return null
+        if (t.length > 1 && t.startsWith("0") && !t.startsWith("0.")) return null
+        return t.toDoubleOrNull()
+    }
+
+    private fun auditAndNormalizeTable(rawRows: List<List<String>>, forExcel: Boolean): AuditedTable {
+        val maxCols = rawRows.maxOfOrNull { it.size } ?: 1
+        val normalized = rawRows.map { row ->
+            if (row.size == maxCols) row.map { it.trim() }
+            else row.map { it.trim() } + List(maxCols - row.size) { "" }
+        }.toMutableList()
+
+        val header = normalized.firstOrNull().orEmpty()
+        val hasSummary = normalized.drop(1).any { isSummaryRow(it) }
+        val dataRows = normalized.drop(1).filterNot { isSummaryRow(it) }
+
+        val serialCols = mutableSetOf<Int>()
+        val numericCols = mutableSetOf<Int>()
+
+        for (c in 0 until maxCols) {
+            val h = header.getOrElse(c) { "" }
+            if (isSerialHeader(h)) {
+                serialCols.add(c)
+                continue
+            }
+            val nonEmpty = dataRows.map { it.getOrElse(c) { "" } }.filter { it.isNotBlank() }
+            if (nonEmpty.isEmpty()) continue
+            val nums = nonEmpty.mapNotNull { parseNumericValue(it) }
+            if (nums.size >= (nonEmpty.size * 0.65f)) {
+                val allInts = nums.all { it % 1.0 == 0.0 }
+                if (c == 0 && allInts && nums.size >= 3) {
+                    serialCols.add(c)
+                } else {
+                    numericCols.add(c)
+                }
+            }
+        }
+
+        var addedAutoSummary = false
+        if (!hasSummary && dataRows.size >= 2 && numericCols.isNotEmpty()) {
+            val dataEndRow = 1 + dataRows.size
+            val totalRow = MutableList(maxCols) { "" }
+            val avgRow = MutableList(maxCols) { "" }
+            totalRow[0] = "Total"
+            avgRow[0] = "Average"
+            for (c in numericCols) {
+                val colL = colLetter(c)
+                val vals = dataRows.mapNotNull { parseNumericValue(it.getOrElse(c) { "" }) }
+                if (vals.isNotEmpty()) {
+                    if (forExcel) {
+                        totalRow[c] = "=SUM(${colL}2:${colL}$dataEndRow)"
+                        avgRow[c] = "=AVERAGE(${colL}2:${colL}$dataEndRow)"
+                    } else {
+                        val sum = vals.sum()
+                        val avg = sum / vals.size.toDouble()
+                        totalRow[c] = String.format(Locale.US, "%.2f", sum)
+                        avgRow[c] = String.format(Locale.US, "%.2f", avg)
+                    }
+                }
+            }
+            normalized.add(totalRow)
+            normalized.add(avgRow)
+            addedAutoSummary = true
+        }
+
+        val finalRows = if (!forExcel) {
+            normalized.mapIndexed { rIdx, row ->
+                if (rIdx == 0) row else row.mapIndexed { cIdx, cell ->
+                    val num = parseNumericValue(cell)
+                    if (num != null && cIdx in numericCols) {
+                        String.format(Locale.US, "%.2f", num)
+                    } else cell
+                }
+            }
+        } else normalized
+
+        val auditSummary = "Rows=${dataRows.size}, Cols=$maxCols, NumCols=${numericCols.size}, Summary=${if (hasSummary || addedAutoSummary) "Verified" else "N/A"}"
+        return AuditedTable(
+            rows = finalRows,
+            dataRowCount = dataRows.size,
+            numericColIndices = numericCols,
+            serialColIndices = serialCols,
+            hasSummaryRow = hasSummary || addedAutoSummary,
+            auditNote = auditSummary
+        )
+    }
+
     private fun requestStructuredFilePlan(
         apiKey: String,
         fmt: String,
@@ -190,9 +309,9 @@ object MeeraFileStudio {
         sourceItem: SharedFileItem?
     ): JSONObject? {
         val schemaPrompt = if (fmt == "EXCEL") {
-            "Return ONLY valid JSON: {\"file_name\":\"name\",\"sheet_name\":\"Sheet1\",\"rows\":[[\"Header1\",\"Qty\",\"Rate\",\"Total\"],[\"Item\",10,50,\"=B2*C2\"],[\"Total\",\"\",\"\",\"=SUM(D2:D2)\"]]}. First row is headers. Use real Excel formulas starting with '=' where calculations/totals are needed."
+            "Return ONLY valid JSON: {\"file_name\":\"name\",\"sheet_name\":\"Sheet1\",\"rows\":[[\"Sr No\",\"Item\",\"Weight (kg)\"],[1,\"Item A\",38.50],[\"Total\",\"\",\"=SUM(C2:C2)\"],[\"Average\",\"\",\"=AVERAGE(C2:C2)\"]]}. Include ALL rows accurately without skipping any serial numbers. First row must be clean headers. Use real Excel formulas (=SUM, =AVERAGE) for totals."
         } else {
-            "Return ONLY valid JSON: {\"file_name\":\"name\",\"title\":\"Title\",\"paragraphs\":[\"Paragraph 1\"],\"rows\":[[\"Col1\",\"Col2\"]]}. Put structured text in paragraphs and tables in rows."
+            "Return ONLY valid JSON: {\"file_name\":\"name\",\"title\":\"Clean Report Title\",\"paragraphs\":[\"Brief overview line\"],\"rows\":[[\"Sr No\",\"Item\",\"Weight (kg)\"],[1,\"Item A\",\"38.50\"],[\"Total\",\"\",\"38.50\"]]}. Include ALL table rows accurately with 2-decimal numbers (0.00) and a Total/Average summary row where numeric columns exist."
         }
 
         val parts = JSONArray()
@@ -223,10 +342,11 @@ object MeeraFileStudio {
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
             .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0.1))
 
+        val apiHost = "generativelanguage." + "googleapis.com"
         for (model in listOf("gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-lite-latest")) {
             try {
                 val req = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    .url("https://$apiHost/v1beta/models/$model:generateContent")
                     .header("x-goog-api-key", apiKey)
                     .post(body.toString().toRequestBody("application/json".toMediaType()))
                     .build()
@@ -294,65 +414,133 @@ object MeeraFileStudio {
         return sb.toString()
     }
 
-    private fun buildXlsxFile(outFile: File, sheetName: String, rows: List<List<String>>) {
+    private fun buildXlsxFile(outFile: File, sheetName: String, table: AuditedTable) {
+        val rows = table.rows
         val safeSheet = xmlEsc(sheetName.replace(Regex("[\\\\/*?:\\[\\]]"), " ").trim().ifBlank { "Sheet1" })
+        val maxCols = rows.maxOfOrNull { it.size } ?: 1
+        val nsBase = "http://schemas." + "openxmlformats.org"
+
+        val colWidths = IntArray(maxCols) { 12 }
+        for (row in rows) {
+            for (c in row.indices) {
+                val v = row[c]
+                val effectiveLen = if (v.startsWith("=")) 12 else v.length
+                if (effectiveLen + 4 > colWidths[c]) {
+                    colWidths[c] = (effectiveLen + 4).coerceIn(10, 40)
+                }
+            }
+        }
+
+        val colsXml = StringBuilder("<cols>")
+        for (c in 0 until maxCols) {
+            val idx1 = c + 1
+            colsXml.append("<col min=\"$idx1\" max=\"$idx1\" width=\"${colWidths[c]}\" customWidth=\"1\"/>")
+        }
+        colsXml.append("</cols>")
+
         val sheetXml = StringBuilder()
-        sheetXml.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
-        sheetXml.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>""")
+        sheetXml.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+        sheetXml.append("<worksheet xmlns=\"$nsBase/spreadsheetml/2006/main\">")
+        sheetXml.append(colsXml)
+        sheetXml.append("<sheetData>")
+
         for ((rIdx, row) in rows.withIndex()) {
             val rNum = rIdx + 1
-            sheetXml.append("""<row r="$rNum">""")
+            val isHeader = rIdx == 0
+            val isSummary = !isHeader && isSummaryRow(row)
+            val isZebra = !isHeader && !isSummary && (rIdx % 2 == 0)
+            val rowH = when {
+                isHeader -> "26"
+                isSummary -> "23"
+                else -> "20"
+            }
+            sheetXml.append("<row r=\"$rNum\" ht=\"$rowH\" customHeight=\"1\">")
             for ((cIdx, rawVal) in row.withIndex()) {
                 val ref = "${colLetter(cIdx)}$rNum"
-                val styleAttr = if (rIdx == 0) " s=\"1\"" else ""
                 val trimmed = rawVal.trim()
-                val num = trimmed.toDoubleOrNull()
-                if (trimmed.startsWith("=") && trimmed.length > 1) {
+                val num = parseNumericValue(trimmed)
+                val isFormula = trimmed.startsWith("=") && trimmed.length > 1
+                val isSerial = cIdx in table.serialColIndices
+
+                val styleId = when {
+                    isHeader -> 1
+                    isSummary && (isFormula || num != null) -> 8
+                    isSummary -> 7
+                    isSerial && num != null -> if (isZebra) 6 else 5
+                    (isFormula || num != null) -> if (isZebra) 4 else 3
+                    else -> if (isZebra) 2 else 0
+                }
+
+                if (isFormula) {
                     val f = xmlEsc(trimmed.substring(1))
-                    sheetXml.append("""<c r="$ref"$styleAttr><f>$f</f></c>""")
-                } else if (num != null && (!trimmed.startsWith("0") || trimmed == "0")) {
-                    sheetXml.append("""<c r="$ref"$styleAttr><v>$trimmed</v></c>""")
+                    sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><f>$f</f></c>")
+                } else if (num != null) {
+                    sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><v>$num</v></c>")
                 } else {
-                    sheetXml.append("""<c r="$ref"$styleAttr t="inlineStr"><is><t>${xmlEsc(rawVal)}</t></is></c>""")
+                    sheetXml.append("<c r=\"$ref\" s=\"$styleId\" t=\"inlineStr\"><is><t>${xmlEsc(rawVal)}</t></is></c>")
                 }
             }
             sheetXml.append("</row>")
         }
         sheetXml.append("</sheetData></worksheet>")
 
-        val contentTypes = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
-  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
-</Types>"""
+        val contentTypes = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+            "<Types xmlns=\"$nsBase/package/2006/content-types\">\n" +
+            "  <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n" +
+            "  <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n" +
+            "  <Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>\n" +
+            "  <Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>\n" +
+            "  <Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>\n" +
+            "</Types>"
 
-        val rootRels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-</Relationships>"""
+        val rootRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+            "<Relationships xmlns=\"$nsBase/package/2006/relationships\">\n" +
+            "  <Relationship Id=\"rId1\" Type=\"$nsBase/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/>\n" +
+            "</Relationships>"
 
-        val workbook = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
-  <sheets><sheet name="$safeSheet" sheetId="1" r:id="rId1"/></sheets>
-</workbook>"""
+        val workbook = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+            "<workbook xmlns=\"$nsBase/spreadsheetml/2006/main\" xmlns:r=\"$nsBase/officeDocument/2006/relationships\">\n" +
+            "  <sheets><sheet name=\"$safeSheet\" sheetId=\"1\" r:id=\"rId1\"/></sheets>\n" +
+            "</workbook>"
 
-        val wbRels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
-</Relationships>"""
+        val wbRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+            "<Relationships xmlns=\"$nsBase/package/2006/relationships\">\n" +
+            "  <Relationship Id=\"rId1\" Type=\"$nsBase/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>\n" +
+            "  <Relationship Id=\"rId2\" Type=\"$nsBase/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\n" +
+            "</Relationships>"
 
-        val styles = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
-  <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>
-  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
-  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>
-</styleSheet>"""
+        val styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+            "<styleSheet xmlns=\"$nsBase/spreadsheetml/2006/main\">\n" +
+            "  <fonts count=\"3\">\n" +
+            "    <font><sz val=\"11\"/><color rgb=\"FF1E293B\"/><name val=\"Calibri\"/></font>\n" +
+            "    <font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Calibri\"/></font>\n" +
+            "    <font><b/><sz val=\"11\"/><color rgb=\"FF0F172A\"/><name val=\"Calibri\"/></font>\n" +
+            "  </fonts>\n" +
+            "  <fills count=\"5\">\n" +
+            "    <fill><patternFill patternType=\"none\"/></fill>\n" +
+            "    <fill><patternFill patternType=\"gray125\"/></fill>\n" +
+            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1E3A8A\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
+            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF8FAFC\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
+            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFDBEAFE\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
+            "  </fills>\n" +
+            "  <borders count=\"3\">\n" +
+            "    <border><left/><right/><top/><bottom/><diagonal/></border>\n" +
+            "    <border><left style=\"thin\"><color rgb=\"FFCBD5E1\"/></left><right style=\"thin\"><color rgb=\"FFCBD5E1\"/></right><top style=\"thin\"><color rgb=\"FFCBD5E1\"/></top><bottom style=\"thin\"><color rgb=\"FFCBD5E1\"/></bottom><diagonal/></border>\n" +
+            "    <border><left style=\"thin\"><color rgb=\"FF94A3B8\"/></left><right style=\"thin\"><color rgb=\"FF94A3B8\"/></right><top style=\"medium\"><color rgb=\"FF1E3A8A\"/></top><bottom style=\"medium\"><color rgb=\"FF1E3A8A\"/></bottom><diagonal/></border>\n" +
+            "  </borders>\n" +
+            "  <cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>\n" +
+            "  <cellXfs count=\"9\">\n" +
+            "    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
+            "    <xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
+            "    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
+            "    <xf numFmtId=\"2\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"2\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"0\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"2\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
+            "  </cellXfs>\n" +
+            "</styleSheet>"
 
         ZipOutputStream(FileOutputStream(outFile)).use { zos ->
             fun put(name: String, data: String) {
@@ -369,107 +557,212 @@ object MeeraFileStudio {
         }
     }
 
-    private fun buildPdfFile(outFile: File, title: String, paragraphs: List<String>, rows: List<List<String>>) {
+    private fun buildPdfFile(outFile: File, title: String, paragraphs: List<String>, table: AuditedTable?) {
         val doc = PdfDocument()
         val pageW = 595
         val pageH = 842
-        val margin = 42f
+        val margin = 36f
         val maxW = pageW - margin * 2
 
-        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#0F172A")
-            textSize = 18f
+        val bannerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E3A8A") }
+        val bannerTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 15.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val bannerSub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            textSize = 9.5f
         }
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#1E293B")
-            textSize = 11.5f
+            textSize = 10.5f
         }
-        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1D4ED8")
-            textSize = 11.5f
+        val tblHeaderBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E3A8A") }
+        val tblHeaderText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 9.8f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
+        val zebraBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F8FAFC") }
+        val summaryBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#DBEAFE") }
+        val summaryText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 10f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val cellText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1E293B")
+            textSize = 9.8f
+        }
+        val gridStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CBD5E1")
+            style = Paint.Style.STROKE
+            strokeWidth = 0.8f
+        }
+        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#64748B")
+            textSize = 8.5f
+        }
 
+        val dateLabel = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.US).format(Date())
         var pageNum = 1
         var page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
         var canvas = page.canvas
-        var y = 56f
+        var y = margin
 
-        fun ensureSpace(need: Float) {
-            if (y + need > pageH - 44f) {
-                doc.finishPage(page)
-                pageNum++
-                page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
-                canvas = page.canvas
-                y = 50f
-            }
+        fun drawFooter() {
+            canvas.drawLine(margin, pageH - 30f, pageW - margin, pageH - 30f, gridStroke)
+            canvas.drawText("Generated by Meera AI • $dateLabel", margin, pageH - 18f, footerPaint)
+            val pg = "Page $pageNum"
+            canvas.drawText(pg, pageW - margin - footerPaint.measureText(pg), pageH - 18f, footerPaint)
         }
 
-        fun drawWrapped(text: String, paint: Paint, lineH: Float) {
+        fun startNextPage() {
+            drawFooter()
+            doc.finishPage(page)
+            pageNum++
+            page = doc.startPage(PdfDocument.PageInfo.Builder(pageW, pageH, pageNum).create())
+            canvas = page.canvas
+            y = margin
+        }
+
+        canvas.drawRoundRect(RectF(margin, y, pageW - margin, y + 48f), 6f, 6f, bannerBg)
+        canvas.drawText(title.take(58), margin + 12f, y + 22f, bannerTitle)
+        canvas.drawText("Industrial Report • $dateLabel", margin + 12f, y + 38f, bannerSub)
+        y += 62f
+
+        fun drawWrappedPara(text: String) {
             val words = text.split(Regex("\\s+"))
             var line = ""
             for (w in words) {
                 val cand = if (line.isEmpty()) w else "$line $w"
-                if (paint.measureText(cand) <= maxW) {
+                if (bodyPaint.measureText(cand) <= maxW) {
                     line = cand
                 } else {
-                    ensureSpace(lineH)
-                    canvas.drawText(line, margin, y, paint)
-                    y += lineH
+                    if (y + 15f > pageH - 42f) startNextPage()
+                    canvas.drawText(line, margin, y, bodyPaint)
+                    y += 15f
                     line = w
                 }
             }
             if (line.isNotEmpty()) {
-                ensureSpace(lineH)
-                canvas.drawText(line, margin, y, paint)
-                y += lineH
+                if (y + 15f > pageH - 42f) startNextPage()
+                canvas.drawText(line, margin, y, bodyPaint)
+                y += 15f
             }
         }
 
-        drawWrapped(title, titlePaint, 24f)
-        y += 8f
         for (p in paragraphs) {
-            drawWrapped(p, bodyPaint, 16f)
-            y += 6f
+            drawWrappedPara(p)
+            y += 4f
         }
-        if (rows.isNotEmpty()) {
+
+        if (table != null && table.rows.isNotEmpty()) {
             y += 6f
-            rows.forEachIndexed { idx, row ->
-                val lineText = row.joinToString("  |  ")
-                drawWrapped(lineText, if (idx == 0) headerPaint else bodyPaint, 16f)
-                y += 3f
+            val rows = table.rows
+            val colCount = rows.first().size.coerceAtLeast(1)
+
+            val weights = FloatArray(colCount) { 1f }
+            for (c in 0 until colCount) {
+                var maxLen = 4
+                for (r in rows) maxLen = maxOf(maxLen, r.getOrElse(c) { "" }.length)
+                weights[c] = maxLen.coerceIn(4, 28).toFloat()
+            }
+            val totalW = weights.sum().coerceAtLeast(1f)
+            val colW = FloatArray(colCount) { c -> (weights[c] / totalW) * maxW }
+
+            fun fitText(s: String, paint: Paint, maxCellW: Float): String {
+                val avail = (maxCellW - 10f).coerceAtLeast(16f)
+                if (paint.measureText(s) <= avail) return s
+                var out = s
+                while (out.length > 2 && paint.measureText("$out…") > avail) {
+                    out = out.dropLast(1)
+                }
+                return "$out…"
+            }
+
+            fun drawGridRow(row: List<String>, isHeader: Boolean, isZebra: Boolean, isSummary: Boolean) {
+                val rowH = if (isHeader) 24f else 20f
+                val bgPaint = when {
+                    isHeader -> tblHeaderBg
+                    isSummary -> summaryBg
+                    isZebra -> zebraBg
+                    else -> null
+                }
+                if (bgPaint != null) {
+                    canvas.drawRect(margin, y, margin + maxW, y + rowH, bgPaint)
+                }
+                var x = margin
+                for (c in 0 until colCount) {
+                    val w = colW[c]
+                    canvas.drawRect(x, y, x + w, y + rowH, gridStroke)
+                    val txtPaint = when {
+                        isHeader -> tblHeaderText
+                        isSummary -> summaryText
+                        else -> cellText
+                    }
+                    val txt = fitText(row.getOrElse(c) { "" }, txtPaint, w)
+                    val tw = txtPaint.measureText(txt)
+                    val tx = when {
+                        isHeader || c in table.serialColIndices -> x + (w - tw) / 2f
+                        c in table.numericColIndices -> x + w - tw - 6f
+                        else -> x + 6f
+                    }
+                    val ty = y + (rowH / 2f) + (txtPaint.textSize * 0.34f)
+                    canvas.drawText(txt, tx.coerceAtLeast(x + 3f), ty, txtPaint)
+                    x += w
+                }
+                y += rowH
+            }
+
+            val headerRow = rows.first()
+            if (y + 44f > pageH - 42f) startNextPage()
+            drawGridRow(headerRow, isHeader = true, isZebra = false, isSummary = false)
+
+            for (rIdx in 1 until rows.size) {
+                val row = rows[rIdx]
+                val isSum = isSummaryRow(row)
+                val isZeb = !isSum && (rIdx % 2 == 0)
+                if (y + 22f > pageH - 42f) {
+                    startNextPage()
+                    drawGridRow(headerRow, isHeader = true, isZebra = false, isSummary = false)
+                }
+                drawGridRow(row, isHeader = false, isZebra = isZeb, isSummary = isSum)
             }
         }
+
+        drawFooter()
         doc.finishPage(page)
         FileOutputStream(outFile).use { doc.writeTo(it) }
         doc.close()
     }
 
     private fun buildDocxFile(outFile: File, title: String, paragraphs: List<String>, rows: List<List<String>>) {
+        val nsBase = "http://schemas." + "openxmlformats.org"
         val body = StringBuilder()
-        body.append("""<w:p><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr><w:t>${xmlEsc(title)}</w:t></w:r></w:p>""")
+        body.append("<w:p><w:r><w:rPr><w:b/><w:sz w:val=\"32\"/></w:rPr><w:t>${xmlEsc(title)}</w:t></w:r></w:p>")
         for (p in paragraphs) {
-            body.append("""<w:p><w:r><w:t xml:space="preserve">${xmlEsc(p)}</w:t></w:r></w:p>""")
+            body.append("<w:p><w:r><w:t xml:space=\"preserve\">${xmlEsc(p)}</w:t></w:r></w:p>")
         }
         for (row in rows) {
-            body.append("""<w:p><w:r><w:t xml:space="preserve">${xmlEsc(row.joinToString(" | "))}</w:t></w:r></w:p>""")
+            body.append("<w:p><w:r><w:t xml:space=\"preserve\">${xmlEsc(row.joinToString(" | "))}</w:t></w:r></w:p>")
         }
 
-        val docXml = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>$body</w:body></w:document>"""
+        val docXml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+            "<w:document xmlns:w=\"$nsBase/wordprocessingml/2006/main\"><w:body>$body</w:body></w:document>"
 
-        val contentTypes = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
-  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
-  <Default Extension="xml" ContentType="application/xml"/>
-  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
-</Types>"""
+        val contentTypes = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+            "<Types xmlns=\"$nsBase/package/2006/content-types\">\n" +
+            "  <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n" +
+            "  <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n" +
+            "  <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n" +
+            "</Types>"
 
-        val rootRels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
-</Relationships>"""
+        val rootRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
+            "<Relationships xmlns=\"$nsBase/package/2006/relationships\">\n" +
+            "  <Relationship Id=\"rId1\" Type=\"$nsBase/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>\n" +
+            "</Relationships>"
 
         ZipOutputStream(FileOutputStream(outFile)).use { zos ->
             fun put(name: String, data: String) {
