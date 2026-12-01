@@ -28,7 +28,7 @@ import java.util.zip.ZipOutputStream
 object MeeraFileStudio {
     private val http = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .readTimeout(40, TimeUnit.SECONDS)
         .build()
 
     private data class AuditedTable(
@@ -58,10 +58,15 @@ object MeeraFileStudio {
         } else null
 
         val instLow = instruction.lowercase(Locale.ROOT)
+        val hasDataEditWords = listOf(
+            "add ", "calculate", "total", "update", "fix", "correct", "edit", "weight",
+            "serial", "row", "cell", "value", "from ", "should have", "create a new", "header", "border"
+        ).any { instLow.contains(it) }
         val isPureRename = sourceItem != null &&
+            instruction.length <= 115 &&
             (instLow.contains("rename") || instLow.contains("file name") || instLow.contains("filename") ||
                 instLow.contains("naam badal") || instLow.contains("name change") || instLow.contains("नाम बदल")) &&
-            !instLow.contains("add ") && !instLow.contains("calculate") && !instLow.contains("total")
+            !hasDataEditWords
         if (isPureRename && sourceItem != null) {
             val extractedFromInst = Regex("(?i)(?:rename(?:\\s+the\\s+file)?\\s+to|to)\\s+([A-Za-z0-9._-]+)")
                 .find(instruction)?.groupValues?.getOrNull(1).orEmpty()
@@ -166,15 +171,21 @@ object MeeraFileStudio {
             )
             try { tempFile.delete() } catch (_: Exception) {}
 
+            val uncertainRows = parseStringList(aiJson.optJSONArray("uncertain_rows"))
+            val doubtSpoken = if (uncertainRows.isNotEmpty()) {
+                " बस एक बार ${uncertainRows.take(4).joinToString(", ")} चेक कर लेना, हैंडराइटिंग थोड़ी धुंधली थी।"
+            } else ""
+            val doubtCard = if (uncertainRows.isNotEmpty()) {
+                "\n• ⚠️ कन्फ़र्म करें (हैंडराइटिंग डाउट): ${uncertainRows.take(6).joinToString(", ")}"
+            } else ""
             val dlNote = if (savedToDownloads) "Downloads/$finalName" else finalName
-            val cardMsg = "📄 [AI File Studio • $fmt तैयार]:\n• फ़ाइल: $dlNote\n• विवरण: $summaryNote\n• सेल्फ़-ऑडिट: $auditLog\n• अब आप सीधे बोलकर इसे WhatsApp पर भेज सकते हैं!"
+            val cardMsg = "📄 [AI File Studio $fmt तैयार]:\n• फ़ाइल: $dlNote\n• विवरण: $summaryNote\n• सेल्फ़-ऑडिट: $auditLog$doubtCard"
             MeeraAgentFactory.onDeliverToChat?.invoke("File Studio ($fmt)", cardMsg)
             MeeraBackgroundMonitor.completeTask(taskId, true, "100% तैयार — $dlNote", cardMsg)
-
             ToolExecutionResult(
                 true, "create_or_edit_file",
-                "हो गया! मैंने $summaryNote बनाकर $dlNote में सेव और सेल्फ़-ऑडिट कर दिया है। चाहें तो अभी WhatsApp पर भेज दूँ?",
-                "VERIFIED_SUCCESS: Created $fmt file '$dlNote' (vault_id=${registered?.id ?: "none"}, audit=$auditLog)."
+                "हो गया! मैंने $summaryNote बनाकर $dlNote में सेव कर दिया है।$doubtSpoken चाहें तो अभी WhatsApp पर भेज दूँ?",
+                "VERIFIED_SUCCESS: Created $fmt file '$dlNote' (vault_id=${registered?.id ?: "none"}, audit=$auditLog, uncertain=${uncertainRows.joinToString("; ")})"
             )
         } catch (e: Exception) {
             MeeraDebugLog.log("FILE_STUDIO", "Error: ${e.message}")
@@ -308,10 +319,11 @@ object MeeraFileStudio {
         instruction: String,
         sourceItem: SharedFileItem?
     ): JSONObject? {
+        val ocrGuard = "HANDWRITTEN OCR RULE: Read every digit and decimal zero with extreme care (e.g. 41.060 is 41.06, NEVER 41.60; 25.05 is 25.05, NEVER 25.50). Cross-check with any handwritten page total if visible. If ANY serial number or weight looks smudged, overwritten, or ambiguous, list it in \"uncertain_rows\" (e.g. [\"Sr 1: 41.06 ya 41.60\", \"Sr 46: 28.90\"]); otherwise return an empty array []."
         val schemaPrompt = if (fmt == "EXCEL") {
-            "Return ONLY valid JSON: {\"file_name\":\"name\",\"sheet_name\":\"Sheet1\",\"rows\":[[\"Sr No\",\"Item\",\"Weight (kg)\"],[1,\"Item A\",38.50],[\"Total\",\"\",\"=SUM(C2:C2)\"],[\"Average\",\"\",\"=AVERAGE(C2:C2)\"]]}. Include ALL rows accurately without skipping any serial numbers. First row must be clean headers. Use real Excel formulas (=SUM, =AVERAGE) for totals."
+            "Return ONLY valid JSON: {\"file_name\":\"name\",\"sheet_name\":\"Sheet1\",\"rows\":[[\"Sr No\",\"Weight (kg)\"],[\"1\",\"41.06\"]],\"uncertain_rows\":[]}. Keep all numeric weights accurate to 2 decimals. $ocrGuard"
         } else {
-            "Return ONLY valid JSON: {\"file_name\":\"name\",\"title\":\"Clean Report Title\",\"paragraphs\":[\"Brief overview line\"],\"rows\":[[\"Sr No\",\"Item\",\"Weight (kg)\"],[1,\"Item A\",\"38.50\"],[\"Total\",\"\",\"38.50\"]]}. Include ALL table rows accurately with 2-decimal numbers (0.00) and a Total/Average summary row where numeric columns exist."
+            "Return ONLY valid JSON: {\"file_name\":\"name\",\"title\":\"Clean Report Title\",\"paragraphs\":[\"Summary line\"],\"rows\":[[\"Sr No\",\"Weight (kg)\"],[\"1\",\"41.06\"]],\"uncertain_rows\":[]}. $ocrGuard"
         }
 
         val parts = JSONArray()
