@@ -460,7 +460,14 @@ fun Dashboard(vm: VoiceViewModel, onMic: () -> Unit, onOpenSetup: () -> Unit = {
                     DrawerMenuItem("Live Info Panel", Icons.Rounded.Public, "News", p.accentSecondary) {
                         scope.launch { drawer.close() }; MeeraInfoPanel.openPanel()
                     }
-                    DrawerMenuItem("Today's Tasks", Icons.Rounded.TaskAlt, "Daily", p.accentSuccess) {
+                    val drawerTasks by MeeraDailyTasks.tasksFlow.collectAsState()
+                    val drawerDone = drawerTasks.count { it.done }
+                    DrawerMenuItem(
+                        "Today's Tasks",
+                        Icons.Rounded.TaskAlt,
+                        if (drawerTasks.isEmpty()) "Daily" else "$drawerDone/${drawerTasks.size}",
+                        p.accentSuccess
+                    ) {
                         scope.launch { drawer.close() }; MeeraDailyTasks.openDialog()
                     }
                     DrawerMenuItem("Debug Log कॉपी करें", Icons.Rounded.BugReport) {
@@ -950,48 +957,7 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
             }
         }
 
-        Spacer(Modifier.height(8.dp))
-        HomeDailyTasksCard(vm)
-
-        val deepSleepHome by MeeraWake.deepSleepFlow.collectAsState()
-        if (deepSleepHome) {
-            Spacer(Modifier.height(8.dp))
-            Surface(
-                color = p.accentPrimary.copy(alpha = 0.14f),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, p.accentPrimary.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
-                    .clickable {
-                        vm.setDeepSleepMode(false)
-                        Toast.makeText(ctx, "☀️ Deep Sleep OFF — 'Hey Meera' चालू हो गया", Toast.LENGTH_SHORT).show()
-                    }
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Bedtime, contentDescription = null, tint = p.accentPrimary, modifier = Modifier.size(17.dp))
-                        Text(
-                            "Deep Sleep ON • बैकग्राउंड माइक बंद",
-                            color = p.textPrimary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Text(
-                        "चालू करें",
-                        color = p.accentPrimary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(14.dp))
 
         MeeraHudOrbStage(
             ui = ui,
@@ -1910,7 +1876,7 @@ private fun BottomAuroraDock(
             verticalAlignment = Alignment.CenterVertically
         ) {
             DockTabItem(Icons.Rounded.Home, "Home", currentTab == NavTab.HOME) { onSelectTab(NavTab.HOME) }
-            DockTabItem(Icons.Rounded.Visibility, "Vision", currentTab == NavTab.VISION) { onSelectTab(NavTab.VISION) }
+            DockTabItem(Icons.Rounded.Visibility, "Scan", currentTab == NavTab.VISION) { onSelectTab(NavTab.VISION) }
 
             val micGrad = if (micActive) listOf(p.danger, Color(0xFFB91C1C)) else listOf(p.accentPrimary, p.accentSecondary)
             Box(
@@ -1930,7 +1896,7 @@ private fun BottomAuroraDock(
                 )
             }
 
-            DockTabItem(Icons.Rounded.Psychology, "Yaadein", currentTab == NavTab.YAADEIN) { onSelectTab(NavTab.YAADEIN) }
+            DockTabItem(Icons.Rounded.Psychology, "Memory", currentTab == NavTab.YAADEIN) { onSelectTab(NavTab.YAADEIN) }
             DockTabItem(Icons.Rounded.ChatBubble, "Chat", currentTab == NavTab.CHAT) { onSelectTab(NavTab.CHAT) }
         }
     }
