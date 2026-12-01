@@ -82,6 +82,8 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     @Volatile private var toolCalledThisTurn = false
     private val activeToolsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var postSpeechEchoGuardUntil = 0L
+    @Volatile private var toolResponseGraceUntil = 0L
+    @Volatile private var toolConfirmProtectUntil = 0L
     private val userBuf = StringBuilder()
     private val aiBuf = StringBuilder()
     private val history = ArrayList<Pair<String, String>>()
@@ -810,7 +812,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         _level.value = if (assistant) (p?.level ?: 0f) else (rms * 6f).coerceIn(0f, 1f)
 
         if (assistant) {
-            if (rms > Cfg.BARGE_RMS) {
+            val nowMs = System.currentTimeMillis()
+            val bargeThresh = if (nowMs < toolConfirmProtectUntil) Cfg.BARGE_RMS * 1.65f else Cfg.BARGE_RMS
+            if (activeToolsInFlight.get() == 0 && rms > bargeThresh) {
                 bargeFrames++
                 if (bargeFrames >= Cfg.BARGE_FRAMES) { bargeFrames = 0; bargeIn() }
             } else bargeFrames = 0
@@ -822,6 +826,8 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 if (quietMs >= Cfg.ASSISTANT_QUIET_MS) {
                     quietMs = 0
                     detector.reset()
+                    // Seal residual speaker reverb AFTER PcmPlayer finishes playing
+                    postSpeechEchoGuardUntil = System.currentTimeMillis() + 850L
                     setState(VState.LISTENING)
                 }
             } else quietMs = 0
@@ -849,11 +855,12 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     private fun liveFrame(frame: ShortArray, rms: Float, busy: Boolean) {
         val l = live ?: return
         if (!l.ready) return
-        val toolBusy = activeToolsInFlight.get() > 0 || System.currentTimeMillis() < postSpeechEchoGuardUntil
-        val send = if ((busy || toolBusy) && rms < Cfg.BARGE_RMS) ShortArray(frame.size) else frame
+        val nowMs = System.currentTimeMillis()
+        val toolBusy = activeToolsInFlight.get() > 0 || nowMs < toolResponseGraceUntil || nowMs < postSpeechEchoGuardUntil
+        // Send pure silence whenever Meera is speaking or a tool/echo guard is active (bargeIn() handles real interrupts)
+        val send = if (busy || toolBusy) ShortArray(frame.size) else frame
         l.sendAudio(send.toLeBytes())
-        if (toolBusy) return
-        if (busy) return
+        if (busy || toolBusy) return
         when (detector.process(rms)) {
             TurnDetector.Ev.SPEECH_START -> if (st == VState.LISTENING || st == VState.PROCESSING) setState(VState.USER_SPEAKING)
             TurnDetector.Ev.SPEECH_END -> {
@@ -917,6 +924,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     _ui.update { it.copy(lastToolStatus = "⚡ $name") }
                     val payload = res.rawDataForAi.ifBlank { res.spokenReply } +
                         "\n[SPEAK_ONCE: Confirm briefly in ONE short sentence only; do not repeat.]"
+                    val nowDone = System.currentTimeMillis()
+                    toolResponseGraceUntil = nowDone + 1800L
+                    toolConfirmProtectUntil = nowDone + 6500L
                     live?.sendToolResponse(id, name, payload)
                 } finally {
                     activeToolsInFlight.decrementAndGet()
@@ -939,14 +949,10 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             if (finishedUserText.isNotBlank()) {
                 appendChatLog("user", finishedUserText)
                 autoLearnFromUser(finishedUserText)
-                if (!toolCalledThisTurn && activeToolsInFlight.get() == 0 && finishedUserText.length < 55 && !finishedUserText.lowercase().contains("chatgpt")) {
-                    val cmdText = finishedUserText
-                    viewModelScope.launch(Dispatchers.IO) { MeeraTools.tryDirectVoiceCommand(appCtx, cmdText) }
-                }
             }
             if (finishedAiText.isNotBlank()) {
                 appendChatLog("model", finishedAiText)
-                postSpeechEchoGuardUntil = System.currentTimeMillis() + 700L
+                postSpeechEchoGuardUntil = System.currentTimeMillis() + 850L
             }
             userBuf.clear(); aiBuf.clear()
             if (activeToolsInFlight.get() == 0) toolCalledThisTurn = false

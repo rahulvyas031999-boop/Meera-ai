@@ -1803,20 +1803,9 @@ object MeeraTools {
         if (low.contains("मेरा फोन कहां") || low.contains("मेरा फ़ोन कहां") || low.contains("मेरा फोन कहाँ") || low.contains("mera phone kahan") || low.contains("phone kahan hai")) {
             return findMyPhoneTool(ctx)
         }
-        // 0B. WhatsApp Status / Story (शेयर की हुई फोटो या टेक्स्ट पोस्टर सीधे स्टेटस पर)
-        if ((low.contains("whatsapp") || low.contains("व्हाट्सएप") || low.contains("व्हाट्सऐप") || low.contains("स्टेटस") || low.contains("status")) && (low.contains("स्टोरी") || low.contains("स्टेटस") || low.contains("story") || low.contains("status")) && (low.contains("लगा") || low.contains("डाल") || low.contains("laga") || low.contains("daal") || low.contains("post"))) {
-            val wantsSharedPhoto = listOf("फोटो", "इमेज", "तस्वीर", "photo", "image", "pic", "शेयर", "share", "ये वाली", "यह वाली", "अभी जो", "abhi jo").any { low.contains(it) }
-            if (wantsSharedPhoto && MeeraFileVault.findFile(ctx, "photo") != null) {
-                val cap = raw.replace(Regex("(?i)^.*?(?:कैप्शन|caption|लिखकर|likhkar)[ \t]+"), "").takeIf { it != raw && it.length >= 3 }.orEmpty()
-                return postWhatsAppStatusTool(ctx, cap, useSharedPhoto = true)
-            }
-            val customQuote = raw.replace(Regex("(?i)^.*?(?:कि|ki)[ \t]+"), "").takeIf { it != raw && it.length >= 6 }
-                ?: "तुम्हारी याद में नींद कहाँ आती है... ✨❤️"
-            return postWhatsAppStatusTool(ctx, customQuote, useSharedPhoto = false)
-        }
-        // 0C. Instagram Reel Auto-Post // (((((((
-        if ((low.contains("reel") || low.contains("रील")) && (low.contains("पोस्ट") || low.contains("डाल") || low.contains("लगा") || low.contains("बना") || low.contains("post") || low.contains("upload") || low.contains("share"))) {
-            return MeeraReelManager.startReelWorkflow(ctx, raw)
+        // 0B. Exact 1-Tap File Vault Photo-Status Button ONLY (NEVER auto-post hardcoded shayari on casual chat!)
+        if (low == "अभी जो फोटो शेयर की है उसे whatsapp स्टेटस लगा दो" && MeeraFileVault.findFile(ctx, "photo") != null) {
+            return postWhatsAppStatusTool(ctx, "", useSharedPhoto = true)
         }
         // 1. Strict Scroll Guard: ONLY scroll when user explicitly says scroll / नीचे स्क्रॉल / ऊपर स्क्रॉल
         if (low.contains("स्क्रॉल डाउन") || low.contains("नीचे स्क्रॉल") || low == "नीचे करो" || low.contains("scroll down")) {
@@ -2623,7 +2612,14 @@ object MeeraTools {
                 caption = rawStatusText.trim()
                 postedLabel = "आपकी शेयर की हुई फोटो (${sharedPhoto.name})"
             } else {
-                val quote = rawStatusText.ifBlank { "ज़िंदगी में हर लम्हा खास होता है, जब अपनों का साथ होता है ✨❤️" }
+                val quote = rawStatusText.trim()
+                if (quote.isBlank()) {
+                    return ToolExecutionResult(
+                        true, "post_whatsapp_status",
+                        "स्टेटस पर कौन-सी शायरी, लाइन या फोटो लगानी है, पहले वो बता दो राहुल!",
+                        "FAILED: status_text was blank and no shared photo was requested. Ask Rahul what text or photo to post."
+                    )
+                }
                 val w = 1080
                 val h = 1920
                 val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
