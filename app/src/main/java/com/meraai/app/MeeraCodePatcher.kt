@@ -79,9 +79,9 @@ import java.util.zip.ZipInputStream
 
 val DEFAULT_STUDIO_MODELS = listOf(
     "gemini-4-hydrogen",
-    "gemini-3.1-pro-preview",
     "gemini-3.8-flash",
-    "gemini-3.5-flash"
+    "gemini-3.7-flash",
+    "gemini-3-flash-preview"
 )
 
 data class CodingModelHealth(
@@ -367,7 +367,8 @@ object MeeraCodePatcher {
                             val arr = JSONObject(resp.body!!.string()).optJSONArray("models") ?: JSONArray()
                             val blockedKeywords = listOf(
                                 "tts", "audio", "transcribe", "image", "imagen",
-                                "veo", "embedding", "aqa", "1.0", "1.5", "2.0", "vision"
+                                "veo", "embedding", "aqa", "1.0", "1.5", "2.0", "2.5",
+                                "vision", "lyria", "antigravity", "nano-banana", "computer-use"
                             )
                             for (i in 0 until arr.length()) {
                                 val mObj = arr.optJSONObject(i) ?: continue
@@ -384,7 +385,7 @@ object MeeraCodePatcher {
                     }
                 } catch (_: Exception) {}
 
-                val candidates = discovered.take(16)
+                val candidates = discovered.take(30)
                 val resultMap = LinkedHashMap<String, CodingModelHealth>()
                 var activeCount = 0
 
@@ -1276,11 +1277,15 @@ RULES:
                 val raw = res.rawDataForAi
                 val finished = raw.startsWith("VERIFIED_SUCCESS: Termux executed")
                 val stillRunning = raw.startsWith("VERIFIED_SUCCESS: Dispatched")
-                val out = if (raw.contains("FULL_OUTPUT:")) {
+                val rawOut = if (raw.contains("FULL_OUTPUT:")) {
                     raw.substringAfter("FULL_OUTPUT:").substringBefore("INSTRUCTIONS:").trim()
                 } else {
                     raw
                 }
+                val out = rawOut
+                    .replace(Regex("gh[pousr]_[A-Za-z0-9_]+"), "ghp_***MASKED***")
+                    .replace(Regex("AIza[0-9A-Za-z_-]{20,}"), "AIza***MASKED***")
+                    .replace(Regex("AQ\\.[0-9A-Za-z._-]{20,}"), "AQ.***MASKED***")
                 var hint = ""
                 if (!finished && !stillRunning && (out.contains("not found") || out.contains("No such file"))) {
                     hint = "\n\n💡 अगर 'python3 not found' दिखे तो Termux में यह चलाएँ: pkg install python git"
@@ -1695,10 +1700,10 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                 )
             }
             Surface(
-                color = if (showModelManager) Color(0xFF5B8CFF) else Color(0xFF16203A),
+                color = if (showModelManager) palette.accentPrimary else palette.panel,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
-                    .border(1.dp, Color(0xFF38BDF8), RoundedCornerShape(10.dp))
+                    .border(1.dp, palette.accentPrimary, RoundedCornerShape(10.dp))
                     .clickable {
                         showModelManager = !showModelManager
                         if (showModelManager) scope.launch { scrollState.animateScrollTo(0) }
@@ -1706,7 +1711,7 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
             ) {
                 Text(
                     if (showModelManager) "✕ Models" else "⚙️ Models",
-                    color = palette.textPrimary,
+                    color = if (showModelManager) Color.White else palette.textPrimary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -1714,15 +1719,15 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                 )
             }
             Surface(
-                color = if (hasToken) Color(0xFF16203A) else Color(0xFF3B1219),
+                color = if (hasToken) palette.panel else palette.danger.copy(alpha = 0.14f),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
-                    .border(1.dp, if (hasToken) Color(0xFF2EE6A8) else Color(0xFFFF6B6B), RoundedCornerShape(10.dp))
+                    .border(1.dp, if (hasToken) palette.accentSuccess else palette.danger, RoundedCornerShape(10.dp))
                     .clickable(onClick = onOpenTokenVault)
             ) {
                 Text(
                     if (hasToken) "🔐 Token" else "🔑 Token",
-                    color = if (hasToken) Color(0xFF2EE6A8) else Color(0xFFFF9494),
+                    color = if (hasToken) palette.accentSuccess else palette.danger,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -1741,7 +1746,8 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                 Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF16203A))
+                    .background(palette.panel)
+                    .border(1.dp, palette.cardBorder, RoundedCornerShape(12.dp))
             ) {
                 listOf("🧠 Patch", "🐍 Python", "📄 Raw").forEachIndexed { idx, title ->
                     val active = currentTab == idx
@@ -1838,8 +1844,8 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .background(Color(0xFF0B1020), RoundedCornerShape(10.dp))
-                                    .border(1.dp, Color(0xFF1E293B), RoundedCornerShape(10.dp))
+                                    .background(palette.panel, RoundedCornerShape(10.dp))
+                                    .border(1.dp, palette.cardBorder, RoundedCornerShape(10.dp))
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
@@ -1900,7 +1906,7 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
-                                            .background(Color(0xFF0B1020), RoundedCornerShape(10.dp))
+                                            .background(palette.panel, RoundedCornerShape(10.dp))
                                             .border(1.dp, borderC.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                                             .clickable { MeeraCodePatcher.toggleCuratedModel(ctx, item.modelId) }
                                             .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -1910,7 +1916,7 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                                         Column(Modifier.weight(1f)) {
                                             Text(
                                                 "＋ ${item.label} (${item.modelId})",
-                                                color = if (item.validOnKey) Color.White else Color(0xFF94A3B8),
+                                                color = if (item.validOnKey) palette.textPrimary else palette.textSecondary,
                                                 fontSize = 11.5.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -1984,9 +1990,9 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(
                                             if (isPrimary) Brush.linearGradient(listOf(Color(0xFF5B8CFF), Color(0xFF38BDF8)))
-                                            else Brush.linearGradient(listOf(Color(0xFF1E293B), Color(0xFF16203A)))
+                                            else Brush.linearGradient(listOf(palette.panel, palette.panel))
                                         )
-                                        .border(1.dp, if (isPrimary) Color(0xFF2EE6A8) else Color(0xFF334155), RoundedCornerShape(12.dp))
+                                        .border(1.dp, if (isPrimary) palette.accentSuccess else palette.cardBorder, RoundedCornerShape(12.dp))
                                         .clickable(enabled = !ui.busy && inputBox.isNotBlank()) {
                                             MeeraCodePatcher.generateAiPatchFromInstruction(
                                                 ctx = ctx,
@@ -1999,7 +2005,7 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                                 ) {
                                     Text(
                                         MeeraCodePatcher.friendlyModelLabel(mId),
-                                        color = palette.textPrimary,
+                                        color = if (isPrimary) Color.White else palette.textPrimary,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -2008,8 +2014,8 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                             Box(
                                 Modifier
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFF16203A))
-                                    .border(1.dp, Color(0xFFFFB84D), RoundedCornerShape(12.dp))
+                                    .background(palette.panel)
+                                    .border(1.dp, palette.warning, RoundedCornerShape(12.dp))
                                     .clickable(enabled = !ui.busy && inputBox.isNotBlank()) {
                                         MeeraCodePatcher.generateAiPatchFromInstruction(
                                             ctx = ctx,
@@ -2073,7 +2079,7 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                                 .padding(vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("▶️ Termux में स्क्रिप्ट चलाएँ", color = palette.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                            Text("▶️ Termux में स्क्रिप्ट चलाएँ", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             TextButton(onClick = { val clip = readClip(); if (clip.isNotBlank()) pyScript = clip }) {
@@ -2458,7 +2464,7 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                                     .padding(vertical = 13.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("🚀 Confirm & Push to v2-test", color = palette.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("🚀 Confirm & Push to v2-test", color = Color.White, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
                             }
                         }
                     }

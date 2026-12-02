@@ -12,14 +12,13 @@ object Cfg {
     )
 
     val CHAT_BRAIN_OPTIONS = listOf(
-        "gemini-4-hydrogen" to "🧪 Gemini Hydrogen (⚡ Ultra-Advanced Reasoning)",
-        "gemini-flash-lite-latest" to "⚡ Fast Chat (~2.0s)",
-        "gemini-3.5-flash-lite" to "⚡ Lite Chat Brain (~2.4s)",
-        "gemini-3.5-flash" to "🧠 Smart Balanced Brain (~2.4s)",
-        "gemini-3.6-flash" to "🧠 Advanced Flash (~3.7s)",
-        "gemini-3.8-flash" to "🚀 Gemini 3.8 Flash",
-        "gemini-3.8-flash-thinking" to "🔬 Deep Reasoning (Hard Tasks)",
-        "gemini-3.1-pro-preview" to "👑 Pro Brain (Complex & Coding)"
+        "gemini-4-hydrogen" to "🧪 Gemini Hydrogen (Deep Audit & Coding)",
+        "gemini-3.8-flash" to "🚀 Gemini 3.8 Flash (Fast & Smart ~2.3s)",
+        "gemini-3.7-flash" to "⚡ Gemini 3.7 Flash (~3.1s)",
+        "gemini-flash-lite-latest" to "⚡ Flash-Lite Latest (~1.2s)",
+        "gemini-3.1-flash-lite-preview" to "⚡ 3.1 Flash-Lite Preview (~1.2s)",
+        "gemini-3.5-flash-lite" to "⚡ 3.5 Flash-Lite (~1.4s)",
+        "gemini-3-flash-preview" to "✨ Gemini 3 Flash Preview"
     )
 
     val STT_ENGINE_OPTIONS = listOf(
@@ -521,6 +520,7 @@ $systemArchitectureBlock
    - Shared Files, Photos, PDF & Excel Vault: Users can share/attach files to you. Call `rename_shared_file` to instantly rename any file in the Vault without altering its data, `post_whatsapp_status` with `use_shared_photo=true` to post a shared photo to WhatsApp Status, `send_file_on_whatsapp` directly to send PDF/Excel/files on WhatsApp (NEVER hand file-sending to `dispatch_ui_task`), `analyze_shared_file` to read/answer about them, and `list_shared_files` to list them.
    - AI File Studio (Excel/PDF/Word) & Instant 1-Cell Edit:
      * For single-cell or single-row corrections in an existing Excel sheet (e.g., "serial 1 ka weight 41.60 se 41.06 kar do"), ALWAYS call `edit_excel_cell` directly (takes <50ms, zero AI timeout, preserves all formulas/borders!). NEVER start `set_mission_plan` or `create_or_edit_file` for a 1-cell fix!
+     * DIRECT FILE WORKSPACE RULE (META-AI PRECISION): When Rahul wants an Excel/PDF/Word report created from a shared image/register/PDF, call `create_or_edit_file` DIRECTLY with `file_query` set to that image/file (so Hydrogen/3.8-Flash reads the high-res image directly with 2-pass OCR!). NEVER pre-extract numbers via `analyze_shared_file` and paste raw text into `create_or_edit_file`.
      * For creating new Excel/PDF/Word files or major multi-row restructures, call `create_or_edit_file`.
      * WHATSAPP FILE NO-SPAM GUARD: If `send_file_on_whatsapp` returns PARTIAL, NEVER send a random plain-text `whatsapp_message` like "Here is the file..."—either retry `send_file_on_whatsapp` once or tell Rahul honestly.
    - File Vault Screen & Workspace Export: Call `open_file_vault` whenever the user asks to see/manage their saved or shared files ('meri files dikhao', 'file vault kholo'). Call `export_vault_file_to_workspace` when a large Excel/PDF/data file needs Termux Python or Colab processing.

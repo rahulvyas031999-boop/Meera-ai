@@ -204,7 +204,7 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
             .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0))
         return kotlinx.coroutines.withTimeoutOrNull(6000L) {
             var found: Pair<String, JSONObject>? = null
-            for (m in listOf("gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-3.5-flash-lite")) {
+            for (m in listOf("gemini-flash-lite-latest", "gemini-3.8-flash", "gemini-3.5-flash-lite")) {
                 try {
                     val resp = http.newCall(request(m, "generateContent", body)).await().okOrThrow()
                     val j = resp.use { JSONObject(it.body!!.string()) }
@@ -260,7 +260,7 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userPayload)))))
             .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0.1))
-        for (m in listOf("gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash")) {
+        for (m in listOf("gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.7-flash")) {
             val picked = kotlinx.coroutines.withTimeoutOrNull(7500L) {
                 try {
                     val resp = http.newCall(request(m, "generateContent", body)).await().okOrThrow()
@@ -297,7 +297,7 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
             Task: $task
         """.trimIndent()
         val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt))))).put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
-        for (pm in listOf("gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.8-flash")) {
+        for (pm in listOf("gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.7-flash")) {
             val planList = kotlinx.coroutines.withTimeoutOrNull(8500L) {
                 try {
                     val resp = http.newCall(request(pm, "generateContent", body)).await().okOrThrow()
@@ -338,7 +338,7 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
                 .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64Img)))
                 .put(JSONObject().put("text", prompt)))))
         var lastErr: Exception? = null
-        for (vm in listOf("gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-3.8-flash")) {
+        for (vm in listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-flash-lite-latest")) {
             try {
                 val resp = http.newCall(request(vm, "generateContent", body)).await().okOrThrow()
                 val out = resp.use { textOf(JSONObject(it.body!!.string())).trim() }

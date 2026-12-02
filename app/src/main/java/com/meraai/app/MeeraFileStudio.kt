@@ -90,7 +90,7 @@ object MeeraFileStudio {
         val taskId = MeeraBackgroundMonitor.startTask(
             title = "File Studio ($fmt): ${instruction.take(36)}",
             category = "AI File Studio",
-            modelUsed = "gemini-3.5-flash",
+            modelUsed = if (sourceItem?.kind == "IMAGE") "gemini-4-hydrogen" else "gemini-3.8-flash",
             initialStep = "डेटा और इंडस्ट्रियल फ़ॉर्मेट तैयार किया जा रहा है...",
             initialPercent = 15
         )
@@ -265,7 +265,11 @@ object MeeraFileStudio {
         }
 
         var addedAutoSummary = false
-        if (!hasSummary && dataRows.size >= 2 && numericCols.isNotEmpty()) {
+        // ALWAYS strip static AI summary rows and enforce live =SUM / =AVERAGE formulas (zero stale totals!)
+        if (dataRows.size >= 2 && numericCols.isNotEmpty()) {
+            normalized.clear()
+            if (header.isNotEmpty()) normalized.add(header)
+            normalized.addAll(dataRows)
             val dataEndRow = 1 + dataRows.size
             val totalRow = MutableList(maxCols) { "" }
             val avgRow = MutableList(maxCols) { "" }
@@ -319,7 +323,7 @@ object MeeraFileStudio {
         instruction: String,
         sourceItem: SharedFileItem?
     ): JSONObject? {
-        val ocrGuard = "HANDWRITTEN OCR RULE: Read every digit and decimal zero with extreme care (e.g. 41.060 is 41.06, NEVER 41.60; 25.05 is 25.05, NEVER 25.50). Cross-check with any handwritten page total if visible. If ANY serial number or weight looks smudged, overwritten, or ambiguous, list it in \"uncertain_rows\" (e.g. [\"Sr 1: 41.06 ya 41.60\", \"Sr 46: 28.90\"]); otherwise return an empty array []."
+        val ocrGuard = "2-PASS HANDWRITTEN OCR AUDIT: Pass 1 - Read every single row carefully from top to bottom across all columns on the page. Pass 2 - Re-inspect every number for commonly confused handwritten digits (especially 9 vs 3 like 39.50 vs 33.50, 0 vs 6 like 41.06 vs 41.60, 5 vs 8, 4 vs 9, 1 vs 7). Check serial continuity (1..N) and never skip or merge rows. Do NOT include a Total or Average row inside rows[] (the app injects exact live =SUM and =AVERAGE formulas automatically). If ANY digit looks even slightly smudged, overwritten, or ambiguous, list it in \"uncertain_rows\" (e.g. [\"Sr 57: 39.50 ya 33.50\"]); otherwise return []."
         val schemaPrompt = if (fmt == "EXCEL") {
             "Return ONLY valid JSON: {\"file_name\":\"name\",\"sheet_name\":\"Sheet1\",\"rows\":[[\"Sr No\",\"Weight (kg)\"],[\"1\",\"41.06\"]],\"uncertain_rows\":[]}. Keep all numeric weights accurate to 2 decimals. $ocrGuard"
         } else {
@@ -355,7 +359,12 @@ object MeeraFileStudio {
             .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0.1))
 
         val apiHost = "generativelanguage." + "googleapis.com"
-        for (model in listOf("gemini-3.5-flash", "gemini-3.8-flash", "gemini-flash-lite-latest")) {
+        val modelQueue = if (sourceItem != null && (sourceItem.kind == "IMAGE" || sourceItem.kind == "PDF")) {
+            listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3-flash-preview", "gemini-flash-lite-latest")
+        } else {
+            listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.7-flash", "gemini-flash-lite-latest")
+        }
+        for (model in modelQueue) {
             try {
                 val req = Request.Builder()
                     .url("https://$apiHost/v1beta/models/$model:generateContent")
