@@ -28,7 +28,12 @@ import java.util.zip.ZipOutputStream
 object MeeraFileStudio {
     private val http = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(40, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .build()
+
+    private val hydrogenHttp = OkHttpClient.Builder()
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .build()
 
     private data class AuditedTable(
@@ -96,7 +101,8 @@ object MeeraFileStudio {
         )
 
         return try {
-            val aiJson = requestStructuredFilePlan(apiKey, fmt, instruction, sourceItem)
+            val planResult = requestStructuredFilePlan(apiKey, fmt, instruction, sourceItem)
+            val aiJson = planResult?.first
                 ?: run {
                     MeeraBackgroundMonitor.completeTask(taskId, false, "AI से स्ट्रक्चर्ड डेटा नहीं मिला")
                     return ToolExecutionResult(
@@ -105,6 +111,7 @@ object MeeraFileStudio {
                         "FAILED: AI returned empty structured file plan."
                     )
                 }
+            val usedModel = planResult.second
 
             MeeraBackgroundMonitor.updateProgress(taskId, 65, "$fmt इंडस्ट्रियल फ़ॉर्मेटिंग व ऑडिट चल रहा है...")
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -158,7 +165,7 @@ object MeeraFileStudio {
                 }
             }
 
-            MeeraDebugLog.log("FILE_AUDIT", "$fmt $finalName -> $auditLog")
+            MeeraDebugLog.log("FILE_AUDIT", "$fmt $finalName [$usedModel] -> $auditLog")
             MeeraBackgroundMonitor.updateProgress(taskId, 88, "Downloads और Shared Vault में सेव हो रही है...")
             val savedToDownloads = saveToPublicDownloads(ctx, tempFile, finalName, mimeType)
             val registered = MeeraFileVault.registerLocalFile(
@@ -179,7 +186,7 @@ object MeeraFileStudio {
                 "\n• ⚠️ कन्फ़र्म करें (हैंडराइटिंग डाउट): ${uncertainRows.take(6).joinToString(", ")}"
             } else ""
             val dlNote = if (savedToDownloads) "Downloads/$finalName" else finalName
-            val cardMsg = "📄 [AI File Studio $fmt तैयार]:\n• फ़ाइल: $dlNote\n• विवरण: $summaryNote\n• सेल्फ़-ऑडिट: $auditLog$doubtCard"
+            val cardMsg = "📄 [AI File Studio $fmt तैयार • $usedModel]:\n• फ़ाइल: $dlNote\n• विवरण: $summaryNote\n• सेल्फ़-ऑडिट: $auditLog$doubtCard"
             MeeraAgentFactory.onDeliverToChat?.invoke("File Studio ($fmt)", cardMsg)
             MeeraBackgroundMonitor.completeTask(taskId, true, "100% तैयार — $dlNote", cardMsg)
             ToolExecutionResult(
@@ -218,10 +225,28 @@ object MeeraFileStudio {
             firstTwo.contains("कुल") || firstTwo.contains("औसत")
     }
 
-    private fun isSerialHeader(h: String): Boolean {
+    private fun isIdentifierHeader(h: String): Boolean {
         val low = h.trim().lowercase(Locale.ROOT)
         return low in setOf("sr", "sr.", "sr no", "sr. no.", "s.no", "s.no.", "sno", "no", "no.", "#", "id", "क्रम", "क्र.") ||
-            low.contains("serial") || low.startsWith("sr ") || low.startsWith("sr.")
+            low.contains("serial") || low.startsWith("sr ") || low.startsWith("sr.") ||
+            low.contains("roll") || low.contains("lot") || low.contains("batch") ||
+            low.contains("code") || low.contains("challan") || low.contains("invoice") ||
+            low.contains("bill") || low.contains("phone") || low.contains("mobile") ||
+            low.contains("रोल") || low.contains("नंबर") || low.contains("कोड")
+    }
+
+    private fun isSectionRow(row: List<String>): Boolean {
+        val nonBlank = row.filter { it.isNotBlank() }
+        if (nonBlank.size != 1) return false
+        val first = row.firstOrNull().orEmpty().trim()
+        return first.isNotBlank() && parseNumericValue(first) == null && !isSummaryRow(row)
+    }
+
+    private fun looksLikeDataRow(row: List<String>): Boolean {
+        val nonBlank = row.filter { it.isNotBlank() }
+        if (nonBlank.isEmpty()) return false
+        val numCount = nonBlank.count { parseNumericValue(it) != null }
+        return numCount * 2 >= nonBlank.size
     }
 
     private fun parseNumericValue(raw: String): Double? {
@@ -238,16 +263,27 @@ object MeeraFileStudio {
             else row.map { it.trim() } + List(maxCols - row.size) { "" }
         }.toMutableList()
 
+        // Missing-Header Auto-Guard: If AI forgot header row & started with numbers, inject clean headers
+        if (normalized.isNotEmpty() && looksLikeDataRow(normalized.first())) {
+            val autoHeader = when (maxCols) {
+                2 -> listOf("Sr No", "Value")
+                3 -> listOf("Sr No", "Roll / ID No", "Weight (kg)")
+                else -> (1..maxCols).map { i -> if (i == 1) "Sr No" else "Column $i" }
+            }
+            normalized.add(0, autoHeader)
+        }
+
         val header = normalized.firstOrNull().orEmpty()
         val hasSummary = normalized.drop(1).any { isSummaryRow(it) }
-        val dataRows = normalized.drop(1).filterNot { isSummaryRow(it) }
+        val bodyRows = normalized.drop(1).filterNot { isSummaryRow(it) }
+        val dataRows = bodyRows.filterNot { isSectionRow(it) }
 
         val serialCols = mutableSetOf<Int>()
         val numericCols = mutableSetOf<Int>()
 
         for (c in 0 until maxCols) {
             val h = header.getOrElse(c) { "" }
-            if (isSerialHeader(h)) {
+            if (isIdentifierHeader(h)) {
                 serialCols.add(c)
                 continue
             }
@@ -256,7 +292,8 @@ object MeeraFileStudio {
             val nums = nonEmpty.mapNotNull { parseNumericValue(it) }
             if (nums.size >= (nonEmpty.size * 0.65f)) {
                 val allInts = nums.all { it % 1.0 == 0.0 }
-                if (c == 0 && allInts && nums.size >= 3) {
+                val looksLikeCodeCol = allInts && nums.size >= 3 && (c == 0 || nums.all { it >= 1000.0 && it <= 999999.0 })
+                if (looksLikeCodeCol) {
                     serialCols.add(c)
                 } else {
                     numericCols.add(c)
@@ -269,8 +306,8 @@ object MeeraFileStudio {
         if (dataRows.size >= 2 && numericCols.isNotEmpty()) {
             normalized.clear()
             if (header.isNotEmpty()) normalized.add(header)
-            normalized.addAll(dataRows)
-            val dataEndRow = 1 + dataRows.size
+            normalized.addAll(bodyRows)
+            val dataEndRow = 1 + bodyRows.size
             val totalRow = MutableList(maxCols) { "" }
             val avgRow = MutableList(maxCols) { "" }
             totalRow[0] = "Total"
@@ -322,19 +359,25 @@ object MeeraFileStudio {
         fmt: String,
         instruction: String,
         sourceItem: SharedFileItem?
-    ): JSONObject? {
-        val ocrGuard = "2-PASS HANDWRITTEN OCR AUDIT: Pass 1 - Read every single row carefully from top to bottom across all columns on the page. Pass 2 - Re-inspect every number for commonly confused handwritten digits (especially 9 vs 3 like 39.50 vs 33.50, 0 vs 6 like 41.06 vs 41.60, 5 vs 8, 4 vs 9, 1 vs 7). Check serial continuity (1..N) and never skip or merge rows. Do NOT include a Total or Average row inside rows[] (the app injects exact live =SUM and =AVERAGE formulas automatically). If ANY digit looks even slightly smudged, overwritten, or ambiguous, list it in \"uncertain_rows\" (e.g. [\"Sr 57: 39.50 ya 33.50\"]); otherwise return []."
+    ): Pair<JSONObject, String>? {
+        val ocrGuard = "UNIVERSAL TABLE & 2-PASS OCR RULES: " +
+            "1. AUTO-DETECT ALL COLUMNS from the image/document (do NOT drop any column! If a register has 3 columns like Sr No, Roll No, Weight — include ALL 3 columns; if it has 4+ columns like Item, Qty, Rate, Amount — include ALL columns). " +
+            "2. MANDATORY HEADER ROW: rows[0] MUST ALWAYS be clear text column headers (e.g. [\"Sr No\", \"Roll No\", \"Weight (kg)\"]), NEVER raw data numbers. " +
+            "3. MULTI-LOT / MULTI-SECTION REGISTERS: If the page has separate lots/sections (e.g. Lot 622208 with 44 rolls and Lot 622209 with 19 rolls), insert a clear section label row like [\"Lot 622208 (44 Rolls)\", \"\", \"\"] before each lot's rows, keeping the exact same column count on every row. " +
+            "4. 2-PASS DIGIT VERIFICATION: Read every row across all vertical columns on the page, then re-check commonly confused handwritten digits (9 vs 3, 0 vs 6, 5 vs 8, 4 vs 9, 1 vs 7). Keep measurement/weight decimals accurate to 2 places, and keep Roll/ID numbers as plain integers. " +
+            "5. Do NOT include Total/Average rows inside rows[] (the app automatically injects live =SUM and =AVERAGE formulas). List any genuinely blurry/ambiguous entries in \"uncertain_rows\"; otherwise return []."
+
         val schemaPrompt = if (fmt == "EXCEL") {
-            "Return ONLY valid JSON: {\"file_name\":\"name\",\"sheet_name\":\"Sheet1\",\"rows\":[[\"Sr No\",\"Weight (kg)\"],[\"1\",\"41.06\"]],\"uncertain_rows\":[]}. Keep all numeric weights accurate to 2 decimals. $ocrGuard"
+            "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"sheet_name\":\"Sheet1\",\"rows\":[[\"Header1\",\"Header2\",\"...\"],[\"val1\",\"val2\",\"...\"]],\"uncertain_rows\":[]}. $ocrGuard"
         } else {
-            "Return ONLY valid JSON: {\"file_name\":\"name\",\"title\":\"Clean Report Title\",\"paragraphs\":[\"Summary line\"],\"rows\":[[\"Sr No\",\"Weight (kg)\"],[\"1\",\"41.06\"]],\"uncertain_rows\":[]}. $ocrGuard"
+            "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"title\":\"Clean Report Title\",\"paragraphs\":[\"Summary line\"],\"rows\":[[\"Header1\",\"Header2\",\"...\"],[\"val1\",\"val2\",\"...\"]],\"uncertain_rows\":[]}. $ocrGuard"
         }
 
         val parts = JSONArray()
         if (sourceItem != null) {
             when (sourceItem.kind) {
                 "IMAGE" -> {
-                    MeeraFileVault.compressImageForLiveOrGemini(sourceItem, 1600)?.let { jpg ->
+                    MeeraFileVault.compressImageForLiveOrGemini(sourceItem, 2200)?.let { jpg ->
                         parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64(jpg))))
                     }
                 }
@@ -356,7 +399,10 @@ object MeeraFileStudio {
 
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-            .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("temperature", 0.1))
+            .put("generationConfig", JSONObject()
+                .put("responseMimeType", "application/json")
+                .put("temperature", 0.1)
+                .put("maxOutputTokens", 8192))
 
         val apiHost = "generativelanguage." + "googleapis.com"
         val modelQueue = if (sourceItem != null && (sourceItem.kind == "IMAGE" || sourceItem.kind == "PDF")) {
@@ -366,23 +412,32 @@ object MeeraFileStudio {
         }
         for (model in modelQueue) {
             try {
+                val client = if (model.contains("hydrogen")) hydrogenHttp else http
                 val req = Request.Builder()
                     .url("https://$apiHost/v1beta/models/$model:generateContent")
                     .header("x-goog-api-key", apiKey)
                     .post(body.toString().toRequestBody("application/json".toMediaType()))
                     .build()
-                http.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val j = JSONObject(resp.body!!.string())
-                        val outParts = j.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                        val sb = StringBuilder()
-                        if (outParts != null) {
-                            for (i in 0 until outParts.length()) {
-                                sb.append(outParts.optJSONObject(i)?.optString("text", "") ?: "")
-                            }
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        MeeraDebugLog.log("FILE_STUDIO", "Model $model HTTP ${resp.code}: ${resp.body?.string()?.take(180)}")
+                        return@use
+                    }
+                    val j = JSONObject(resp.body!!.string())
+                    val outParts = j.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                    val sb = StringBuilder()
+                    if (outParts != null) {
+                        for (i in 0 until outParts.length()) {
+                            sb.append(outParts.optJSONObject(i)?.optString("text", "") ?: "")
                         }
-                        val clean = sb.toString().trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-                        if (clean.startsWith("{")) return JSONObject(clean)
+                    }
+                    val rawTxt = sb.toString().trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+                    val startIdx = rawTxt.indexOf('{')
+                    val endIdx = rawTxt.lastIndexOf('}')
+                    if (startIdx >= 0 && endIdx > startIdx) {
+                        return JSONObject(rawTxt.substring(startIdx, endIdx + 1)) to model
+                    } else {
+                        MeeraDebugLog.log("FILE_STUDIO", "Model $model returned non-JSON (${rawTxt.length} chars)")
                     }
                 }
             } catch (e: Exception) {
@@ -468,7 +523,7 @@ object MeeraFileStudio {
         for ((rIdx, row) in rows.withIndex()) {
             val rNum = rIdx + 1
             val isHeader = rIdx == 0
-            val isSummary = !isHeader && isSummaryRow(row)
+            val isSummary = !isHeader && (isSummaryRow(row) || isSectionRow(row))
             val isZebra = !isHeader && !isSummary && (rIdx % 2 == 0)
             val rowH = when {
                 isHeader -> "26"
