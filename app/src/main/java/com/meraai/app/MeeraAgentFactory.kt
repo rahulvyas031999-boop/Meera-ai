@@ -140,7 +140,12 @@ CRITICAL ENGINEERING RULES:
 
         MeeraBackgroundMonitor.updateProgress(taskId, 40, "Gemini Hydrogen से हाई-रीजनिंग कोड तैयार हो रहा है...")
 
-        val priorityModels = listOf("gemini-4-hydrogen", "gemini-3.8-flash")
+        val chosen = prefs.taskModel
+        val priorityModels = if (chosen != "AUTO") {
+            (listOf(chosen) + listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash")).distinct()
+        } else {
+            listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash")
+        }
         var (codeOutput, usedModel) = callReasoningBrain(
             key = key,
             models = priorityModels,
@@ -204,7 +209,7 @@ CRITICAL ENGINEERING RULES:
         val systemPrompt = "You are an expert $roleName. Execute the request completely without truncation."
         val (generatedOutput, usedModel) = callReasoningBrain(
             key = key,
-            models = listOf("gemini-4-hydrogen", "gemini-3.8-flash"),
+            models = (if (prefs.taskModel != "AUTO") listOf(prefs.taskModel, "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash") else listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash")).distinct(),
             systemPrompt = systemPrompt,
             userPrompt = taskDetails,
             temperature = 0.3,

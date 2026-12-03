@@ -94,6 +94,18 @@ object Cfg {
 
     @Volatile var outputVolumePercent: Int = 100
     @Volatile var overlayEnabled: Boolean = true
+    @Volatile var preferredTaskModel: String = "AUTO"
+
+    val TASK_MODEL_OPTIONS = listOf(
+        "AUTO" to "✨ Auto (Smart)",
+        "gemini-4-hydrogen" to "🧪 Hydrogen",
+        "gemini-3.8-flash" to "🚀 3.8-Flash",
+        "gemini-3.7-flash" to "⚡ 3.7-Flash",
+        "gemini-3-flash-preview" to "✨ 3-Flash",
+        "gemini-flash-lite-latest" to "⚡ Flash-Lite",
+        "gemini-3.1-flash-lite-preview" to "⚡ 3.1-Lite",
+        "gemini-3.5-flash-lite" to "⚡ 3.5-Lite"
+    )
 
     const val IN_RATE = 16000
     const val OUT_RATE = 24000
@@ -213,6 +225,14 @@ class Prefs(ctx: Context) {
         set(v) {
             Cfg.overlayEnabled = v
             sp.edit().putBoolean("edge_overlay_enabled", v).apply()
+        }
+
+    var taskModel: String
+        get() = (sp.getString("preferred_task_model", "AUTO") ?: "AUTO").also { Cfg.preferredTaskModel = it }
+        set(v) {
+            val clean = v.trim().ifBlank { "AUTO" }
+            Cfg.preferredTaskModel = clean
+            sp.edit().putString("preferred_task_model", clean).apply()
         }
 
     private fun getLegacyMemories(): List<String> {

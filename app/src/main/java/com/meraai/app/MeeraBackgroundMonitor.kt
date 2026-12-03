@@ -1,4 +1,8 @@
 package com.meraai.app
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.horizontalScroll
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -177,6 +181,7 @@ fun MeeraBackgroundActivityScreen(onBack: () -> Unit) {
     val p = LocalMeeraColors.current
     val taskList by MeeraBackgroundMonitor.tasks.collectAsState()
     val scrollState = rememberScrollState()
+    var selectedTaskModel by remember { mutableStateOf(Prefs(ctx).taskModel) }
 
     Column(
         Modifier
@@ -214,6 +219,61 @@ fun MeeraBackgroundActivityScreen(onBack: () -> Unit) {
                 TextButton(onClick = { MeeraBackgroundMonitor.clearHistory() }) {
                     Text("Clear", color = p.textSecondary, fontSize = 12.5.sp)
                 }
+            }
+        }
+
+        // Task & File Studio Model Selector (Auto or Manual Pick — Light & Dark Safe)
+        Surface(
+            color = p.card,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(1.dp, p.cardBorder, RoundedCornerShape(16.dp))
+        ) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("🧠 Task & File Studio Model", color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    val activeLabel = Cfg.TASK_MODEL_OPTIONS.find { it.first == selectedTaskModel }?.second ?: selectedTaskModel
+                    Text(activeLabel, color = p.accentPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Cfg.TASK_MODEL_OPTIONS.forEach { (modelId, label) ->
+                        val isSel = selectedTaskModel == modelId
+                        Surface(
+                            color = if (isSel) p.accentPrimary else p.panel,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .border(1.dp, if (isSel) p.accentPrimary else p.cardBorder, RoundedCornerShape(12.dp))
+                                .clickable {
+                                    selectedTaskModel = modelId
+                                    Prefs(ctx).taskModel = modelId
+                                    Toast.makeText(ctx, "Task Model सेट: $label", Toast.LENGTH_SHORT).show()
+                                }
+                        ) {
+                            Text(
+                                label,
+                                color = if (isSel) Color.White else p.textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "फ़ाइल स्टूडियो (Excel/PDF), कोडिंग और सब-एजेंट इसी मॉडल से चलेंगे (503/व्यस्त होने पर ऑटो फ़ॉलबैक)।",
+                    color = p.textSecondary,
+                    fontSize = 11.sp
+                )
             }
         }
 
