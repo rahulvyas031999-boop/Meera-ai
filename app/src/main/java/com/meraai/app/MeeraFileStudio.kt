@@ -42,7 +42,8 @@ object MeeraFileStudio {
         val numericColIndices: Set<Int>,
         val serialColIndices: Set<Int>,
         val hasSummaryRow: Boolean,
-        val auditNote: String
+        val auditNote: String,
+        val decimalColIndices: Set<Int> = numericColIndices
     )
 
     private data class ExcelSheetSpec(
@@ -122,9 +123,11 @@ object MeeraFileStudio {
 
             MeeraBackgroundMonitor.updateProgress(taskId, 65, "$fmt इंडस्ट्रियल फ़ॉर्मेटिंग व ऑडिट चल रहा है...")
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val extRegex = Regex("(?i)\\.(xlsx|xls|pdf|docx|doc|csv)$")
             val rawBase = fileTitle.ifBlank { aiJson.optString("file_name", "meera_file") }
+                .replace(extRegex, "")
                 .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                .trim('_')
+                .trim('_', '.')
                 .ifBlank { "meera_file" }
                 .take(44)
 
@@ -133,8 +136,24 @@ object MeeraFileStudio {
                 "PDF" -> "pdf"
                 else -> "docx"
             }
-            val finalName = if (fileTitle.isNotBlank()) "$rawBase.$ext" else "${rawBase}_$stamp.$ext"
-            val tempFile = File(ctx.applicationContext.cacheDir, finalName)
+            val wantsNewCopy = instLow.contains("new file") || instLow.contains("new copy") ||
+                instLow.contains("naya file") || instLow.contains("nayi file") ||
+                instLow.contains("alag file") || instLow.contains("save as") ||
+                instLow.contains("अलग फ़ाइल") || instLow.contains("नई फ़ाइल") || instLow.contains("नई कॉपी")
+            val srcBaseClean = sourceItem?.name?.replace(extRegex, "")?.trim().orEmpty()
+            val isInPlaceEdit = sourceItem != null &&
+                sourceItem.kind.equals(fmt, true) &&
+                !wantsNewCopy &&
+                (fileTitle.isBlank() || fileTitle.replace(extRegex, "").equals(srcBaseClean, ignoreCase = true))
+
+            val finalName = if (isInPlaceEdit && sourceItem != null) {
+                sourceItem.name
+            } else if (fileTitle.isNotBlank()) {
+                "$rawBase.$ext"
+            } else {
+                "${rawBase}_$stamp.$ext"
+            }
+            val tempFile = File(ctx.applicationContext.cacheDir, "tmp_${System.currentTimeMillis()}_$finalName")
 
             val summaryNote: String
             val auditLog: String
@@ -172,13 +191,20 @@ object MeeraFileStudio {
                         val audited = auditAndNormalizeTable(rawRows, forExcel = true, aiSumCols = aiSumCols, aiDecimalCols = aiDecCols)
                         sheetSpecs.add(ExcelSheetSpec(sheetName, audited))
                     }
+                    // Strip any stale AI-copied Summary tab before regenerating a fresh Summary
+                    val nonSummarySpecs = sheetSpecs.filterNot { sp ->
+                        sp.name.equals("Summary", ignoreCase = true) ||
+                            sp.table.rows.firstOrNull()?.firstOrNull()?.equals("Sheet / Lot", ignoreCase = true) == true
+                    }
+                    val activeSpecs = if (nonSummarySpecs.isNotEmpty()) nonSummarySpecs else sheetSpecs
                     val finalSheets = buildList {
-                        addAll(sheetSpecs)
-                        if (sheetSpecs.size >= 2) {
+                        addAll(activeSpecs)
+                        if (activeSpecs.size >= 2) {
                             val sumRows = mutableListOf<List<String>>()
                             sumRows.add(listOf("Sheet / Lot", "Total Entries", "Total Value"))
-                            for (sp in sheetSpecs) {
-                                val primaryNumCol = sp.table.numericColIndices.lastOrNull()
+                            for (sp in activeSpecs) {
+                                val primaryNumCol = sp.table.decimalColIndices.lastOrNull()
+                                    ?: sp.table.numericColIndices.lastOrNull()
                                 val tabTotal = if (primaryNumCol != null) {
                                     sp.table.rows.drop(1)
                                         .filterNot { isSummaryRow(it) || isSectionRow(it) }
@@ -187,7 +213,13 @@ object MeeraFileStudio {
                                 } else 0.0
                                 sumRows.add(listOf(sp.name, sp.table.dataRowCount.toString(), String.format(Locale.US, "%.2f", tabTotal)))
                             }
-                            val summaryTable = auditAndNormalizeTable(sumRows, forExcel = true, aiSumCols = setOf(1, 2), aiDecimalCols = setOf(2))
+                            val summaryTable = auditAndNormalizeTable(
+                                sumRows,
+                                forExcel = true,
+                                aiSumCols = setOf(1, 2),
+                                aiDecimalCols = setOf(2),
+                                includeAverage = false
+                            )
                             add(ExcelSheetSpec("Summary", summaryTable))
                         }
                     }
@@ -335,7 +367,8 @@ object MeeraFileStudio {
         rawRows: List<List<String>>,
         forExcel: Boolean,
         aiSumCols: Set<Int> = emptySet(),
-        aiDecimalCols: Set<Int> = emptySet()
+        aiDecimalCols: Set<Int> = emptySet(),
+        includeAverage: Boolean = true
     ): AuditedTable {
         val maxCols = rawRows.maxOfOrNull { it.size } ?: 1
         val normalized = rawRows.map { row ->
@@ -422,7 +455,7 @@ object MeeraFileStudio {
                 }
             }
             normalized.add(totalRow)
-            normalized.add(avgRow)
+            if (includeAverage) normalized.add(avgRow)
             addedAutoSummary = true
         }
 
@@ -438,13 +471,23 @@ object MeeraFileStudio {
         } else normalized
 
         val auditSummary = "Rows=${dataRows.size}, Cols=$maxCols, NumCols=${numericCols.size}, Summary=${if (hasSummary || addedAutoSummary) "Verified" else "N/A"}"
+        val decCols = if (aiDecimalCols.isNotEmpty()) {
+            aiDecimalCols.filter { it in 0 until maxCols }.toSet()
+        } else if (aiSumCols.isNotEmpty()) {
+            numericCols.filter { c ->
+                dataRows.any { row -> row.getOrElse(c) { "" }.contains(".") }
+            }.toSet()
+        } else {
+            numericCols
+        }
         return AuditedTable(
             rows = finalRows,
             dataRowCount = dataRows.size,
             numericColIndices = numericCols,
             serialColIndices = serialCols,
             hasSummaryRow = hasSummary || addedAutoSummary,
-            auditNote = auditSummary
+            auditNote = auditSummary,
+            decimalColIndices = decCols
         )
     }
 
@@ -458,7 +501,8 @@ object MeeraFileStudio {
     ): Pair<JSONObject, String>? {
         val naturalGuidance = "Use your full natural understanding of the user's document/image and instruction. " +
             "Return clean, logical tabular data: " +
-            "(1) Put exact column titles in `headers` (never omit headers). " +
+            "(1) Put exact column titles in `headers` (never omit headers). If the image has NO printed headers, infer clean generic headers from the data pattern (e.g. `Sr No`, `Code / ID`, `Value`). CRITICAL: Keep ALL fields of one entry on the SAME row — NEVER split a 3-column entry like `1 | 7526 | 74.10` across two rows! " +
+            "(1b) When editing an existing multi-sheet Excel file, preserve the exact original tab names (e.g. `622208`, `622209`), do NOT rename them to Sheet1/Sheet2, and do NOT include the old `Summary` tab in `sheets[]`. " +
             "(2) If a printed/handwritten page wraps the same table side-by-side in 2 or 3 vertical columns to save paper, UNWRAP it into ONE clean vertical table with the true logical columns (e.g. 3 columns instead of 6 duplicated columns), keeping each lot/section together in order! " +
             "(3) MULTI-SHEET TABS (EXCEL): If the image/document contains 2 or more separate lots, parties, or distinct tables (e.g. Lot 622208 with 44 rolls and Lot 622209 with 19 rolls), return them as separate tabs inside `sheets: [{\"sheet_name\":\"Lot 622208\",\"headers\":[...],\"rows\":[...],\"sum_cols\":[...],\"decimal_cols\":[...]}, ...]` so each lot gets its own tab and its own live Total/Average! For a single table, use either a 1-item `sheets` array or top-level `headers` + `rows`. " +
             "(4) Set `sum_cols` to the 0-based column indices that should have live =SUM / =AVERAGE totals (e.g. Weight, Amount, Qty — NEVER Serial/Roll/ID/Phone columns) and `decimal_cols` to columns needing 0.00 formatting. " +
@@ -666,18 +710,34 @@ object MeeraFileStudio {
                 val isFormula = trimmed.startsWith("=") && trimmed.length > 1
                 val isSerial = cIdx in table.serialColIndices
 
+                val isDecCol = cIdx in table.decimalColIndices
                 val styleId = when {
                     isHeader -> 1
-                    isSummary && (isFormula || num != null) -> 8
+                    isSummary && (isFormula || num != null) -> if (isDecCol) 8 else 9
                     isSummary -> 7
                     isSerial && num != null -> if (isZebra) 6 else 5
+                    (isFormula || num != null) && !isDecCol -> if (isZebra) 6 else 5
                     (isFormula || num != null) -> if (isZebra) 4 else 3
                     else -> if (isZebra) 2 else 0
                 }
 
                 if (isFormula) {
-                    val f = xmlEsc(trimmed.substring(1))
-                    sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><f>$f</f></c>")
+                    val rawF = trimmed.substring(1)
+                    val f = xmlEsc(rawF)
+                    val colVals = rows.drop(1)
+                        .filterNot { isSummaryRow(it) || isSectionRow(it) }
+                        .mapNotNull { parseNumericValue(it.getOrElse(cIdx) { "" }) }
+                    val cachedNum: Double? = when {
+                        colVals.isEmpty() -> null
+                        rawF.startsWith("SUM(", ignoreCase = true) -> colVals.sum()
+                        rawF.startsWith("AVERAGE(", ignoreCase = true) -> colVals.sum() / colVals.size.toDouble()
+                        else -> null
+                    }
+                    val cachedTag = if (cachedNum != null) {
+                        val fmtVal = if (isDecCol) String.format(Locale.US, "%.2f", cachedNum) else String.format(Locale.US, "%.0f", cachedNum)
+                        "<v>$fmtVal</v>"
+                    } else ""
+                    sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><f>$f</f>$cachedTag</c>")
                 } else if (num != null) {
                     sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><v>$num</v></c>")
                 } else {
@@ -756,7 +816,7 @@ object MeeraFileStudio {
             "    <border><left style=\"thin\"><color rgb=\"FF94A3B8\"/></left><right style=\"thin\"><color rgb=\"FF94A3B8\"/></right><top style=\"medium\"><color rgb=\"FF1E3A8A\"/></top><bottom style=\"medium\"><color rgb=\"FF1E3A8A\"/></bottom><diagonal/></border>\n" +
             "  </borders>\n" +
             "  <cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>\n" +
-            "  <cellXfs count=\"9\">\n" +
+            "  <cellXfs count=\"10\">\n" +
             "    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
             "    <xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
             "    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
@@ -766,6 +826,7 @@ object MeeraFileStudio {
             "    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
             "    <xf numFmtId=\"0\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\"/></xf>\n" +
             "    <xf numFmtId=\"2\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"1\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
             "  </cellXfs>\n" +
             "</styleSheet>"
 

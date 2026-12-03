@@ -476,7 +476,7 @@ object MeeraFileVault {
             var e = zis.nextEntry
             while (e != null) {
                 val n = e.name
-                if (!e.isDirectory && (n == "xl/sharedStrings.xml" || (n.startsWith("xl/worksheets/sheet") && n.endsWith(".xml")))) {
+                if (!e.isDirectory && (n == "xl/workbook.xml" || n == "xl/sharedStrings.xml" || (n.startsWith("xl/worksheets/sheet") && n.endsWith(".xml")))) {
                     val bos = ByteArrayOutputStream()
                     val buf = ByteArray(8192)
                     var tot = 0
@@ -513,10 +513,22 @@ object MeeraFileVault {
                 ev = p.next()
             }
         }
+        val realSheetNames = mutableListOf<String>()
+        entries["xl/workbook.xml"]?.let { wbBytes ->
+            val wbXml = String(wbBytes, Charsets.UTF_8)
+            Regex("<sheet\\b[^>]*name=\"([^\"]+)\"").findAll(wbXml).forEach { m ->
+                realSheetNames.add(m.groupValues[1])
+            }
+        }
+        val sortedSheetKeys = entries.keys
+            .filter { it.startsWith("xl/worksheets/sheet") }
+            .sortedBy { Regex("sheet(\\d+)\\.xml", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1)?.toIntOrNull() ?: 999 }
+            .take(10)
         val sb = StringBuilder()
-        for (sheetKey in entries.keys.filter { it.startsWith("xl/worksheets/sheet") }.sorted().take(3)) {
+        for ((sIdx, sheetKey) in sortedSheetKeys.withIndex()) {
             val bytes = entries[sheetKey] ?: continue
-            sb.append("=== ").append(sheetKey.substringAfterLast("/").removeSuffix(".xml")).append(" ===\n")
+            val tabTitle = realSheetNames.getOrNull(sIdx) ?: sheetKey.substringAfterLast("/").removeSuffix(".xml")
+            sb.append("=== Sheet: ").append(tabTitle).append(" ===\n")
             val p = Xml.newPullParser()
             p.setInput(ByteArrayInputStream(bytes), "UTF-8")
             val rowCells = mutableListOf<String>()
