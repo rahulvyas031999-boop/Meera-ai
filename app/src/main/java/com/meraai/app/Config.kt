@@ -5,10 +5,10 @@ import org.json.JSONArray
 
 object Cfg {
     val LIVE_MODELS = listOf(
+        "gemini-4-live",
         "gemini-3.8-live",
         "gemini-3.1-flash-live-preview",
-        "gemini-2.5-flash-native-audio-latest",
-        "gemini-3.8-live-extended-thinking"
+        "gemini-2.5-flash-native-audio-latest"
     )
 
     val CHAT_BRAIN_OPTIONS = listOf(
