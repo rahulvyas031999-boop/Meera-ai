@@ -484,7 +484,8 @@ object MeeraTools {
                         .put("row_key", JSONObject().put("type", "STRING").put("description", "Serial number or first-column key of the row to edit (e.g. '1', '15', '46')"))
                         .put("old_value", JSONObject().put("type", "STRING").put("description", "Optional current wrong value in that row (e.g. '41.60')"))
                         .put("new_value", JSONObject().put("type", "STRING").put("description", "Exact corrected value (e.g. '41.06')"))
-                        .put("col_letter", JSONObject().put("type", "STRING").put("description", "Optional column letter like 'B' (leave empty to auto-detect)")))
+                        .put("col_letter", JSONObject().put("type", "STRING").put("description", "Optional column letter like 'B' (leave empty to auto-detect)"))
+                        .put("sheet_name", JSONObject().put("type", "STRING").put("description", "Optional tab/sheet name for multi-sheet Excel files (e.g. 'Lot 622209' or '622209')")))
                     .put("required", JSONArray().put("row_key").put("new_value")))
         )
         funcs.put(
@@ -1211,7 +1212,8 @@ object MeeraTools {
                 val ov = args.optString("old_value", "").trim()
                 val nv = args.optString("new_value", "").trim()
                 val col = args.optString("col_letter", "").trim()
-                MeeraExcelEditor.editExcelCellLocally(ctx, fq, rk, nv, ov, col)
+                val sn = args.optString("sheet_name", "").trim()
+                MeeraExcelEditor.editExcelCellLocally(ctx, fq, rk, nv, ov, col, sn)
             }
             "create_or_edit_file" -> {
                 val fmt = args.optString("output_format", "EXCEL").trim()

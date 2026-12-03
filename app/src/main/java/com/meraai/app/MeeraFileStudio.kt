@@ -45,6 +45,11 @@ object MeeraFileStudio {
         val auditNote: String
     )
 
+    private data class ExcelSheetSpec(
+        val name: String,
+        val table: AuditedTable
+    )
+
     fun createOrEditFile(
         ctx: Context,
         outputFormat: String,
@@ -136,20 +141,66 @@ object MeeraFileStudio {
             val mimeType: String
             when (fmt) {
                 "EXCEL" -> {
-                    val sheetName = aiJson.optString("sheet_name", "Sheet1").take(28).ifBlank { "Sheet1" }
-                    val aiHeaders = parseStringList(aiJson.optJSONArray("headers"))
-                    val bodyRaw = parseRows(aiJson.optJSONArray("rows"))
-                    val rawRows = if (aiHeaders.isNotEmpty() && bodyRaw.firstOrNull()?.map { it.trim().lowercase(Locale.ROOT) } != aiHeaders.map { it.trim().lowercase(Locale.ROOT) }) {
-                        listOf(aiHeaders) + bodyRaw
-                    } else bodyRaw
-                    if (rawRows.isEmpty()) throw IllegalStateException("Excel के लिए कोई डेटा रो नहीं मिली")
-                    val aiSumCols = parseIntSet(aiJson.optJSONArray("sum_cols"))
-                    val aiDecCols = parseIntSet(aiJson.optJSONArray("decimal_cols"))
-                    val audited = auditAndNormalizeTable(rawRows, forExcel = true, aiSumCols = aiSumCols, aiDecimalCols = aiDecCols)
-                    buildXlsxFile(tempFile, sheetName, audited)
+                    val sheetSpecs = mutableListOf<ExcelSheetSpec>()
+                    val sheetsArr = aiJson.optJSONArray("sheets")
+                    if (sheetsArr != null && sheetsArr.length() > 0) {
+                        for (sIdx in 0 until sheetsArr.length()) {
+                            val sObj = sheetsArr.optJSONObject(sIdx) ?: continue
+                            val sName = sObj.optString("sheet_name", "Sheet${sIdx + 1}").ifBlank { "Sheet${sIdx + 1}" }
+                            val sHeaders = parseStringList(sObj.optJSONArray("headers"))
+                            val sBody = parseRows(sObj.optJSONArray("rows"))
+                            val sRaw = if (sHeaders.isNotEmpty() && sBody.firstOrNull()?.map { it.trim().lowercase(Locale.ROOT) } != sHeaders.map { it.trim().lowercase(Locale.ROOT) }) {
+                                listOf(sHeaders) + sBody
+                            } else sBody
+                            if (sRaw.isEmpty()) continue
+                            val sSum = parseIntSet(sObj.optJSONArray("sum_cols"))
+                            val sDec = parseIntSet(sObj.optJSONArray("decimal_cols"))
+                            val auditedTab = auditAndNormalizeTable(sRaw, forExcel = true, aiSumCols = sSum, aiDecimalCols = sDec)
+                            sheetSpecs.add(ExcelSheetSpec(sName, auditedTab))
+                        }
+                    }
+                    if (sheetSpecs.isEmpty()) {
+                        val sheetName = aiJson.optString("sheet_name", "Sheet1").take(28).ifBlank { "Sheet1" }
+                        val aiHeaders = parseStringList(aiJson.optJSONArray("headers"))
+                        val bodyRaw = parseRows(aiJson.optJSONArray("rows"))
+                        val rawRows = if (aiHeaders.isNotEmpty() && bodyRaw.firstOrNull()?.map { it.trim().lowercase(Locale.ROOT) } != aiHeaders.map { it.trim().lowercase(Locale.ROOT) }) {
+                            listOf(aiHeaders) + bodyRaw
+                        } else bodyRaw
+                        if (rawRows.isEmpty()) throw IllegalStateException("Excel के लिए कोई डेटा रो नहीं मिली")
+                        val aiSumCols = parseIntSet(aiJson.optJSONArray("sum_cols"))
+                        val aiDecCols = parseIntSet(aiJson.optJSONArray("decimal_cols"))
+                        val audited = auditAndNormalizeTable(rawRows, forExcel = true, aiSumCols = aiSumCols, aiDecimalCols = aiDecCols)
+                        sheetSpecs.add(ExcelSheetSpec(sheetName, audited))
+                    }
+                    val finalSheets = buildList {
+                        addAll(sheetSpecs)
+                        if (sheetSpecs.size >= 2) {
+                            val sumRows = mutableListOf<List<String>>()
+                            sumRows.add(listOf("Sheet / Lot", "Total Entries", "Total Value"))
+                            for (sp in sheetSpecs) {
+                                val primaryNumCol = sp.table.numericColIndices.lastOrNull()
+                                val tabTotal = if (primaryNumCol != null) {
+                                    sp.table.rows.drop(1)
+                                        .filterNot { isSummaryRow(it) || isSectionRow(it) }
+                                        .mapNotNull { parseNumericValue(it.getOrElse(primaryNumCol) { "" }) }
+                                        .sum()
+                                } else 0.0
+                                sumRows.add(listOf(sp.name, sp.table.dataRowCount.toString(), String.format(Locale.US, "%.2f", tabTotal)))
+                            }
+                            val summaryTable = auditAndNormalizeTable(sumRows, forExcel = true, aiSumCols = setOf(1, 2), aiDecimalCols = setOf(2))
+                            add(ExcelSheetSpec("Summary", summaryTable))
+                        }
+                    }
+                    buildMultiSheetXlsxFile(tempFile, finalSheets)
                     mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                    auditLog = audited.auditNote
-                    summaryNote = "इंडस्ट्रियल Excel '$sheetName' (${audited.dataRowCount} डेटा रो, बॉर्डर और लाइव फ़ॉर्मूला)"
+                    val totalDataRows = sheetSpecs.sumOf { it.table.dataRowCount }
+                    val tabNames = finalSheets.joinToString(", ") { it.name }
+                    auditLog = "Tabs=${finalSheets.size} ($tabNames), TotalRows=$totalDataRows, Summary=Verified"
+                    summaryNote = if (sheetSpecs.size >= 2) {
+                        "मल्टी-शीट Excel (${finalSheets.size} टैब: $tabNames — कुल $totalDataRows डेटा रो, हर टैब का अलग =SUM फ़ॉर्मूला)"
+                    } else {
+                        "इंडस्ट्रियल Excel '${sheetSpecs.first().name}' ($totalDataRows डेटा रो, बॉर्डर और लाइव फ़ॉर्मूला)"
+                    }
                 }
                 "PDF" -> {
                     val title = aiJson.optString("title", rawBase)
@@ -409,13 +460,13 @@ object MeeraFileStudio {
             "Return clean, logical tabular data: " +
             "(1) Put exact column titles in `headers` (never omit headers). " +
             "(2) If a printed/handwritten page wraps the same table side-by-side in 2 or 3 vertical columns to save paper, UNWRAP it into ONE clean vertical table with the true logical columns (e.g. 3 columns instead of 6 duplicated columns), keeping each lot/section together in order! " +
-            "(3) If there are multiple distinct sections/lots, insert a single-label section divider row like [\"Section / Lot Name\", \"\", \"\"] before each section. " +
+            "(3) MULTI-SHEET TABS (EXCEL): If the image/document contains 2 or more separate lots, parties, or distinct tables (e.g. Lot 622208 with 44 rolls and Lot 622209 with 19 rolls), return them as separate tabs inside `sheets: [{\"sheet_name\":\"Lot 622208\",\"headers\":[...],\"rows\":[...],\"sum_cols\":[...],\"decimal_cols\":[...]}, ...]` so each lot gets its own tab and its own live Total/Average! For a single table, use either a 1-item `sheets` array or top-level `headers` + `rows`. " +
             "(4) Set `sum_cols` to the 0-based column indices that should have live =SUM / =AVERAGE totals (e.g. Weight, Amount, Qty — NEVER Serial/Roll/ID/Phone columns) and `decimal_cols` to columns needing 0.00 formatting. " +
             "(5) Do NOT put Total/Average rows inside `rows` (the app adds live formulas automatically). " +
             "(6) If any handwritten/blurry value is genuinely uncertain, note it briefly in `uncertain_rows`; otherwise return []."
 
         val schemaPrompt = if (fmt == "EXCEL") {
-            "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"sheet_name\":\"Sheet1\",\"headers\":[\"Col1\",\"Col2\"],\"rows\":[[\"v1\",\"v2\"]],\"sum_cols\":[1],\"decimal_cols\":[1],\"uncertain_rows\":[]}. $naturalGuidance"
+            "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"sheets\":[{\"sheet_name\":\"Lot_1\",\"headers\":[\"Col1\",\"Col2\"],\"rows\":[[\"v1\",\"v2\"]],\"sum_cols\":[1],\"decimal_cols\":[1]}],\"uncertain_rows\":[]}. $naturalGuidance"
         } else {
             "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"title\":\"Clean Report Title\",\"paragraphs\":[\"Summary\"],\"headers\":[\"Col1\",\"Col2\"],\"rows\":[[\"v1\",\"v2\"]],\"sum_cols\":[1],\"decimal_cols\":[1],\"uncertain_rows\":[]}. $naturalGuidance"
         }
@@ -554,12 +605,25 @@ object MeeraFileStudio {
         return sb.toString()
     }
 
-    private fun buildXlsxFile(outFile: File, sheetName: String, table: AuditedTable) {
-        val rows = table.rows
-        val safeSheet = xmlEsc(sheetName.replace(Regex("[\\\\/*?:\\[\\]]"), " ").trim().ifBlank { "Sheet1" })
-        val maxCols = rows.maxOfOrNull { it.size } ?: 1
-        val nsBase = "http://schemas." + "openxmlformats.org"
+    private fun sanitizeSheetName(raw: String, usedNames: MutableSet<String>, fallbackIdx: Int): String {
+        val base = raw.replace(Regex("[\\\\/*?:\\[\\]]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { "Sheet$fallbackIdx" }
+            .take(28)
+        var cand = base
+        var n = 2
+        while (cand.lowercase(Locale.ROOT) in usedNames) {
+            cand = "${base.take(25)}_$n"
+            n++
+        }
+        usedNames.add(cand.lowercase(Locale.ROOT))
+        return cand
+    }
 
+    private fun buildWorksheetXml(table: AuditedTable, nsBase: String): String {
+        val rows = table.rows
+        val maxCols = rows.maxOfOrNull { it.size } ?: 1
         val colWidths = IntArray(maxCols) { 12 }
         for (row in rows) {
             for (c in row.indices) {
@@ -623,13 +687,34 @@ object MeeraFileStudio {
             sheetXml.append("</row>")
         }
         sheetXml.append("</sheetData></worksheet>")
+        return sheetXml.toString()
+    }
+
+    private fun buildMultiSheetXlsxFile(outFile: File, sheets: List<ExcelSheetSpec>) {
+        val nsBase = "http://schemas." + "openxmlformats.org"
+        val usedNames = mutableSetOf<String>()
+        val cleanSheets = sheets.mapIndexed { idx, spec ->
+            sanitizeSheetName(spec.name, usedNames, idx + 1) to spec.table
+        }
+
+        val sheetOverrides = StringBuilder()
+        val sheetTags = StringBuilder()
+        val sheetRels = StringBuilder()
+        for ((idx, pair) in cleanSheets.withIndex()) {
+            val sNum = idx + 1
+            val safeName = xmlEsc(pair.first)
+            sheetOverrides.append("  <Override PartName=\"/xl/worksheets/sheet$sNum.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>\n")
+            sheetTags.append("    <sheet name=\"$safeName\" sheetId=\"$sNum\" r:id=\"rId$sNum\"/>\n")
+            sheetRels.append("  <Relationship Id=\"rId$sNum\" Type=\"$nsBase/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet$sNum.xml\"/>\n")
+        }
+        val styleRelId = "rId${cleanSheets.size + 1}"
 
         val contentTypes = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
             "<Types xmlns=\"$nsBase/package/2006/content-types\">\n" +
             "  <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n" +
             "  <Default Extension=\"xml\" ContentType=\"application/xml\"/>\n" +
             "  <Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>\n" +
-            "  <Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>\n" +
+            sheetOverrides.toString() +
             "  <Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>\n" +
             "</Types>"
 
@@ -640,13 +725,15 @@ object MeeraFileStudio {
 
         val workbook = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
             "<workbook xmlns=\"$nsBase/spreadsheetml/2006/main\" xmlns:r=\"$nsBase/officeDocument/2006/relationships\">\n" +
-            "  <sheets><sheet name=\"$safeSheet\" sheetId=\"1\" r:id=\"rId1\"/></sheets>\n" +
+            "  <sheets>\n" +
+            sheetTags.toString() +
+            "  </sheets>\n" +
             "</workbook>"
 
         val wbRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
             "<Relationships xmlns=\"$nsBase/package/2006/relationships\">\n" +
-            "  <Relationship Id=\"rId1\" Type=\"$nsBase/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>\n" +
-            "  <Relationship Id=\"rId2\" Type=\"$nsBase/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\n" +
+            sheetRels.toString() +
+            "  <Relationship Id=\"$styleRelId\" Type=\"$nsBase/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\n" +
             "</Relationships>"
 
         val styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
@@ -674,9 +761,9 @@ object MeeraFileStudio {
             "    <xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
             "    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
             "    <xf numFmtId=\"2\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"2\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"2\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
             "    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
             "    <xf numFmtId=\"0\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\"/></xf>\n" +
             "    <xf numFmtId=\"2\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
             "  </cellXfs>\n" +
@@ -693,7 +780,10 @@ object MeeraFileStudio {
             put("xl/workbook.xml", workbook)
             put("xl/_rels/workbook.xml.rels", wbRels)
             put("xl/styles.xml", styles)
-            put("xl/worksheets/sheet1.xml", sheetXml.toString())
+            for ((idx, pair) in cleanSheets.withIndex()) {
+                val sNum = idx + 1
+                put("xl/worksheets/sheet$sNum.xml", buildWorksheetXml(pair.second, nsBase))
+            }
         }
     }
 

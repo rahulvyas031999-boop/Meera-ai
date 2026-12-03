@@ -48,13 +48,41 @@ object MeeraExcelEditor {
         return low.contains("average") || low.contains("avg") || low.contains("औसत")
     }
 
+    private fun resolveSheetPath(entries: Map<String, ByteArray>, requestedSheet: String): Pair<String, String>? {
+        val sheetPaths = entries.keys
+            .filter { it.startsWith("xl/worksheets/sheet", true) && it.endsWith(".xml", true) }
+            .sortedBy { Regex("sheet(\\d+)\\.xml", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1)?.toIntOrNull() ?: 999 }
+        if (sheetPaths.isEmpty()) return null
+
+        val nameToPath = LinkedHashMap<String, String>()
+        entries["xl/workbook.xml"]?.let { wbBytes ->
+            val wbXml = String(wbBytes, Charsets.UTF_8)
+            var idx = 0
+            Regex("<sheet\\b[^>]*name=\"([^\"]+)\"").findAll(wbXml).forEach { m ->
+                val sName = m.groupValues[1]
+                val path = sheetPaths.getOrNull(idx)
+                if (path != null) nameToPath[sName] = path
+                idx++
+            }
+        }
+
+        val req = requestedSheet.trim()
+        if (req.isNotBlank()) {
+            nameToPath.entries.firstOrNull { it.key.equals(req, ignoreCase = true) }?.let { return it.value to it.key }
+            nameToPath.entries.firstOrNull { it.key.contains(req, ignoreCase = true) }?.let { return it.value to it.key }
+        }
+        val firstName = nameToPath.entries.firstOrNull()?.key ?: "Sheet1"
+        return sheetPaths.first() to firstName
+    }
+
     fun editExcelCellLocally(
         ctx: Context,
         fileQuery: String,
         rowKey: String,
         newValue: String,
         oldValue: String = "",
-        colLetter: String = ""
+        colLetter: String = "",
+        sheetName: String = ""
     ): ToolExecutionResult {
         MeeraFileVault.ensureLoaded(ctx)
         val q = fileQuery.trim().ifBlank { "excel" }
@@ -103,13 +131,14 @@ object MeeraExcelEditor {
                 }
             }
 
-            val sheetPath = entries.keys.firstOrNull { it.equals("xl/worksheets/sheet1.xml", true) }
-                ?: entries.keys.firstOrNull { it.startsWith("xl/worksheets/sheet", true) && it.endsWith(".xml", true) }
+            val resolvedTab = resolveSheetPath(entries, sheetName)
                 ?: return ToolExecutionResult(
                     true, "edit_excel_cell",
                     "इस Excel फ़ाइल में वर्कशीट XML नहीं मिला।",
                     "FAILED: No worksheet XML found inside ${item.name}"
                 )
+            val sheetPath = resolvedTab.first
+            val activeTabName = resolvedTab.second
 
             val sheetXml = String(entries[sheetPath]!!, Charsets.UTF_8)
             val rowRegex = Regex("<row\\b[^>]*>[\\s\\S]*?</row>")
@@ -290,7 +319,7 @@ object MeeraExcelEditor {
             } else ""
 
             MeeraDebugLog.log("EXCEL_LOCAL_EDIT", "${item.name} cell $editedRef: '$previousVal' -> '$cleanNew' (recalcRows=$updatedSummaryCount, dl=$savedDl)")
-            val cardMsg = "⚡ [Instant Excel Edit + Auto-Recalc]:\n• फ़ाइल: ${item.name}\n• सेल: $editedRef (Row '$cleanKey')\n• बदलाव: $previousVal ➔ $cleanNew" +
+            val cardMsg = "⚡ [Instant Excel Edit + Auto-Recalc]:\n• फ़ाइल: ${item.name}\n• टैब/सेल: [$activeTabName] $editedRef (Row '$cleanKey')\n• बदलाव: $previousVal ➔ $cleanNew" +
                 (if (newSum != null && newAvg != null) "\n• नया Total: ${String.format(Locale.US, "%.2f", newSum)} | नया Average: ${String.format(Locale.US, "%.2f", newAvg)} (Live Formula)" else "")
             MeeraAgentFactory.onDeliverToChat?.invoke("Excel Quick Edit", cardMsg)
 
