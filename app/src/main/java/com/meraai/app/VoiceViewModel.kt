@@ -84,6 +84,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     @Volatile private var postSpeechEchoGuardUntil = 0L
     @Volatile private var toolResponseGraceUntil = 0L
     @Volatile private var toolConfirmProtectUntil = 0L
+    private val livePreRoll = ArrayDeque<ShortArray>()
+    @Volatile private var liveVoiceTailUntil = 0L
+    @Volatile private var liveLastKeepaliveAt = 0L
     private val userBuf = StringBuilder()
     private val aiBuf = StringBuilder()
     private val history = ArrayList<Pair<String, String>>()
@@ -655,7 +658,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         userBuf.clear(); aiBuf.clear()
         registerNetCallback()
         newUserTurn = true; dropAudio = false; liveTurnOpen = false
-        detector.reset(); preRoll.clear(); utter.clear(); collecting = false; bargeFrames = 0; quietMs = 0
+        detector.reset(); preRoll.clear(); livePreRoll.clear(); liveVoiceTailUntil = 0L; utter.clear(); collecting = false; bargeFrames = 0; quietMs = 0
         _ui.update { it.copy(user = "", ai = "", error = null, latencyMs = null, memoryCount = prefs.getMemories().size) }
         MeeraKeepAliveService.start(getApplication())
         MeeraNotificationService.onIncomingMessage = { _, sender, msgText ->
@@ -857,10 +860,51 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         if (!l.ready) return
         val nowMs = System.currentTimeMillis()
         val toolBusy = activeToolsInFlight.get() > 0 || nowMs < toolResponseGraceUntil || nowMs < postSpeechEchoGuardUntil
-        // Send pure silence whenever Meera is speaking or a tool/echo guard is active (bargeIn() handles real interrupts)
-        val send = if (busy || toolBusy) ShortArray(frame.size) else frame
-        l.sendAudio(send.toLeBytes())
-        if (busy || toolBusy) return
+        if (busy || toolBusy) {
+            livePreRoll.clear()
+            // Do NOT flood slow Jio upload with continuous silence while Meera speaks or tools run
+            if (nowMs - liveLastKeepaliveAt >= 4000L) {
+                liveLastKeepaliveAt = nowMs
+                l.sendAudio(ShortArray(frame.size).toLeBytes())
+            }
+            return
+        }
+
+        val ev = detector.process(rms)
+        when (ev) {
+            TurnDetector.Ev.SPEECH_START -> if (st == VState.LISTENING || st == VState.PROCESSING) setState(VState.USER_SPEAKING)
+            TurnDetector.Ev.SPEECH_END -> {
+                speechEndAt = nowMs; firstAudioPending = true
+                liveVoiceTailUntil = nowMs + 1600L
+                if (st == VState.USER_SPEAKING) setState(VState.PROCESSING)
+            }
+            TurnDetector.Ev.NOISE -> if (st == VState.USER_SPEAKING) setState(VState.LISTENING)
+            TurnDetector.Ev.NONE -> {}
+        }
+
+        // Smart Silence Gate (cuts ~70-85% upload bandwidth on weak Jio 4G):
+        // Stream audio only when voice/sound is present or during 1.6s trailing tail for clean server VAD.
+        val hasVoice = st == VState.USER_SPEAKING || rms > 0.008f
+        if (hasVoice) {
+            if (liveVoiceTailUntil < nowMs + 1400L) liveVoiceTailUntil = nowMs + 1400L
+            while (livePreRoll.isNotEmpty()) {
+                l.sendAudio(livePreRoll.removeFirst().toLeBytes())
+            }
+            l.sendAudio(frame.toLeBytes())
+            liveLastKeepaliveAt = nowMs
+        } else if (nowMs < liveVoiceTailUntil) {
+            l.sendAudio(frame.toLeBytes())
+            liveLastKeepaliveAt = nowMs
+        } else {
+            livePreRoll.addLast(frame)
+            while (livePreRoll.size > 6) livePreRoll.removeFirst()
+            if (nowMs - liveLastKeepaliveAt >= 4000L) {
+                liveLastKeepaliveAt = nowMs
+                l.sendAudio(ShortArray(frame.size).toLeBytes())
+            }
+        }
+        if (st == VState.PROCESSING && nowMs - speechEndAt > 8000) setState(VState.LISTENING)
+        return
         when (detector.process(rms)) {
             TurnDetector.Ev.SPEECH_START -> if (st == VState.LISTENING || st == VState.PROCESSING) setState(VState.USER_SPEAKING)
             TurnDetector.Ev.SPEECH_END -> {

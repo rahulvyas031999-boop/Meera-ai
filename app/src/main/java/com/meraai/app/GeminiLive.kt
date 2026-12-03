@@ -27,8 +27,7 @@ class GeminiLive(private val http: OkHttpClient, private val ev: Events) {
     }
 
     private val liveHttp: OkHttpClient = http.newBuilder()
-        .connectTimeout(25, java.util.concurrent.TimeUnit.SECONDS)
-        .pingInterval(25, java.util.concurrent.TimeUnit.SECONDS)
+        .pingInterval(20, java.util.concurrent.TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
     private var ws: WebSocket? = null
@@ -197,11 +196,11 @@ class GeminiLive(private val http: OkHttpClient, private val ev: Events) {
         }
         ev.onReconnecting(dropAttempts)
         val waitMs = when {
-            !networkUp -> 2000L
-            isCollision -> 2600L
-            dropAttempts == 1 -> 1400L
-            dropAttempts <= 4 -> 2200L
-            else -> 3500L
+            !networkUp -> 1500L
+            isCollision -> 1400L
+            dropAttempts == 1 -> 1100L
+            dropAttempts <= 4 -> 1800L
+            else -> 3000L
         }
         MeeraDebugLog.log("LIVE", "कनेक्शन टूटा ($msg); कोशिश $dropAttempts, $waitMs ms बाद")
         scheduleReconnect(waitMs)
