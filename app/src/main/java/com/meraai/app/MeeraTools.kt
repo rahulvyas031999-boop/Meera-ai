@@ -2855,64 +2855,26 @@ object MeeraTools {
                     Thread.sleep(450)
                 }
 
-                val engRec = transliterateHindiToEnglish(recipient)
-                val recLow = recipient.lowercase()
-                val isSelfTarget = recLow.contains("rahul") || recLow.contains("राहुल") ||
-                    recLow.contains("my number") || recLow.contains("मेरा नंबर") ||
-                    recLow.contains("yourself") || recLow.contains("खुद") ||
-                    recipient.filter { it.isDigit() }.endsWith("9799032898")
-
-                var picked = svc.clickWhatsAppShareRecipientRow(recipient, engRec, allowSelfChat = isSelfTarget)
-                if (!picked) {
-                    val searchOpened = svc.clickByText("Search") || svc.clickByText("खोजें")
-                    if (searchOpened) {
-                        Thread.sleep(550)
-                        val searchQuery = if (recipient.filter { it.isDigit() }.length >= 7) {
-                            recipient.filter { it.isDigit() }.takeLast(10)
-                        } else {
-                            engRec.ifBlank { recipient }
-                        }
-                        svc.inputText(searchQuery, autoSend = false)
-                        Thread.sleep(1300)
-                        picked = svc.clickWhatsAppShareRecipientRow(recipient, engRec, allowSelfChat = isSelfTarget)
-                    }
-                }
-
-                if (picked) {
-                    Thread.sleep(950)
-                    // Stage 1 Send: Green Send/Next FAB on the "Send to..." picker
-                    val firstSend = svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें") || svc.clickByText("Next")
-                    if (firstSend) {
-                        Thread.sleep(1400)
-                        // Stage 2 Send: Confirm dialog ("Send <file> to <contact>?") or Media/Document preview Send button
-                        val midScr = svc.readScreenElements(45).lowercase()
-                        val stillOnPicker = midScr.contains("send to...") || midScr.contains("frequently contacted")
-                        if (!stillOnPicker) {
-                            val needsSecondSend = midScr.contains("add a caption") || midScr.contains("कैप्शन") ||
-                                midScr.contains("send ") || midScr.contains("cancel") || midScr.contains("रद्द")
-                            if (needsSecondSend) {
-                                svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
-                                Thread.sleep(1200)
-                            }
-                            val finalScr = svc.readScreenElements(35).lowercase()
-                            val confirmedSent = !finalScr.contains("send to...") &&
-                                !finalScr.contains("frequently contacted") &&
-                                !finalScr.contains("add a caption")
-                            if (confirmedSent) {
-                                return ToolExecutionResult(
-                                    true, "send_file_on_whatsapp",
-                                    "हो गया! मैंने '$fileName' फाइल को '$recipient' पर भेज दिया है और वेरीफाई भी कर लिया है।",
-                                    "VERIFIED_SUCCESS: Verified and sent file '$fileName' to '$recipient' on WhatsApp."
-                                )
-                            }
-                        }
-                    }
-                }
+                // AI-FIRST HANDOFF (Zero hardcoded contact-row clicking):
+                // Read the live WhatsApp share screen and let Gemini Brain naturally select
+                // the contact/group/number and tap Send via tap_element & type_text!
+                Thread.sleep(400)
+                val liveScreen = svc.readScreenElements(50)
+                return ToolExecutionResult(
+                    true, "send_file_on_whatsapp",
+                    "मैंने '$fileName' फाइल WhatsApp शेयर स्क्रीन पर खोल दी है, अब '$recipient' को चुनकर भेज रही हूँ।",
+                    "WHATSAPP_SHARE_OPENED: File '$fileName' is now loaded on the WhatsApp 'Send to...' screen. " +
+                        "TARGET RECIPIENT: '$recipient'. " +
+                        "DO NOT call send_file_on_whatsapp again! Use `tap_element` / `type_text` / `read_screen` to complete sending naturally: " +
+                        "(1) If '$recipient' is visible below, tap that row. Otherwise tap Search, type '$recipient' (with auto_send=false), then tap the matching contact/group row right below the search box. " +
+                        "(2) Tap the green Send/Next button. (3) If a confirmation dialog or preview screen appears, tap Send again to finish.\n\n" +
+                        "CURRENT WHATSAPP SCREEN ELEMENTS:\n$liveScreen"
+                )
             }
             ToolExecutionResult(
                 true, "send_file_on_whatsapp",
-                "मैंने '$fileName' फाइल WhatsApp में खोल दी है, पर ऑटो-सेंड वेरीफाई नहीं हो पाया—कृपया '$recipient' चुनकर सेंड दबा दें।",
-                "PARTIAL: Opened WhatsApp share sheet with '$fileName', but recipient selection or final Send was NOT verified. Tell Rahul honestly."
+                "मैंने '$fileName' फाइल WhatsApp में खोल दी है—कृपया Accessibility Service ऑन रखें ताकि मैं खुद सेंड कर सकूँ।",
+                "PARTIAL: Opened WhatsApp share sheet with '$fileName', but Accessibility Service is not active."
             )
         } catch (e: Exception) {
             ToolExecutionResult(true, "send_file_on_whatsapp", "फाइल भेजने में दिक्कत आई: ${e.message}", "ERROR: ${e.message}")
