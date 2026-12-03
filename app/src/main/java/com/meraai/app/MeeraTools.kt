@@ -1218,7 +1218,18 @@ object MeeraTools {
                 val inst = args.optString("instruction", "").trim()
                 val fq = args.optString("file_query", "latest").trim()
                 val title = args.optString("file_title", "").trim()
-                MeeraFileStudio.createOrEditFile(ctx, fmt, inst, fq, title)
+                val appCtx = ctx.applicationContext
+                Thread({
+                    val res = MeeraFileStudio.createOrEditFile(appCtx, fmt, inst, fq, title)
+                    val ok = res.rawDataForAi.startsWith("VERIFIED_SUCCESS")
+                    val label = "AI File Studio (${fmt.uppercase()})"
+                    MeeraTaskOrchestrator.onTaskUpdate?.invoke(label, ok, res.spokenReply.ifBlank { res.rawDataForAi })
+                }, "meera-file-studio-bg").start()
+                ToolExecutionResult(
+                    true, name,
+                    "ठीक है राहुल, मैंने आपकी $fmt फ़ाइल बैकग्राउंड में बनानी शुरू कर दी है। तैयार होते ही मैं आपको बता दूँगी—तब तक आप आराम से बात कर सकते हैं!",
+                    "VERIFIED_SUCCESS: Dispatched $fmt file generation to background worker (Live voice stays unblocked). Tell Rahul in 1 short sentence that it has started and you will notify him as soon as it is ready."
+                )
             }
             "open_file_vault" -> {
                 MeeraFileVault.ensureLoaded(ctx)
