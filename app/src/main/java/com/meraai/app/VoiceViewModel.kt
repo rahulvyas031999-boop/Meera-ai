@@ -121,11 +121,19 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             }
             if (active) {
                 viewModelScope.launch(Dispatchers.IO) {
-                    if (prefs.mode == Mode.LIVE && live?.ready == true && st != VState.USER_SPEAKING) {
-                        live?.sendClientText(
-                            "[BACKGROUND WORKER RECEIPT: $title | success=$ok | $summary]. Cross-check the [PROOF] trace and final_screen before answering: if success=false or a required step failed/partial, report honestly what happened instead of claiming 100% done. Inform Rahul naturally in 1-2 short sentences.",
-                            turnComplete = true
-                        )
+                    if (prefs.mode == Mode.LIVE && live?.ready == true) {
+                        // Never cut off Meera mid-sentence or interrupt Rahul — wait calmly up to 9s
+                        var waited = 0
+                        while (active && waited < 9000 && (st == VState.ASSISTANT_SPEAKING || st == VState.USER_SPEAKING || player?.busy == true || activeToolsInFlight.get() > 0)) {
+                            kotlinx.coroutines.delay(250)
+                            waited += 250
+                        }
+                        if (active && live?.ready == true && st != VState.USER_SPEAKING) {
+                            live?.sendClientText(
+                                "[BACKGROUND WORKER RECEIPT: $title | success=$ok | $summary]. Cross-check the [PROOF] trace and final_screen before answering: if success=false or a required step failed/partial, report honestly what happened instead of claiming 100% done. Inform Rahul calmly in 1 short sentence.",
+                                turnComplete = true
+                            )
+                        }
                     } else if (prefs.mode == Mode.MODULAR && st == VState.LISTENING && player?.busy != true && !turnOpen()) {
                         try {
                             val pcm = rest.tts(spokenSummary, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
@@ -955,6 +963,31 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             if (dropAudio) return
             aiBuf.append(t)
             _ui.update { it.copy(ai = aiBuf.toString().trim()) }
+        }
+
+        override fun onToolCallsBatch(calls: List<Triple<String, String, JSONObject>>) {
+            toolCalledThisTurn = true
+            activeToolsInFlight.addAndGet(calls.size)
+            viewModelScope.launch(Dispatchers.IO) {
+                val batchedResponses = mutableListOf<Triple<String, String, String>>()
+                try {
+                    for ((id, name, args) in calls) {
+                        val res = MeeraTools.executeFunctionCall(appCtx, name, args).also {
+                            MeeraDebugLog.log("LIVE_TOOL", "$name args=$args -> ${it.rawDataForAi.take(100)}")
+                        }
+                        _ui.update { it.copy(lastToolStatus = "⚡ $name") }
+                        val payload = res.rawDataForAi.ifBlank { res.spokenReply } +
+                            "\n[SPEAK_ONCE: Reply calmly in ONE short sentence only; never repeat.]"
+                        batchedResponses.add(Triple(id, name, payload))
+                    }
+                    val nowDone = System.currentTimeMillis()
+                    toolResponseGraceUntil = nowDone + 1800L
+                    toolConfirmProtectUntil = nowDone + 6500L
+                    live?.sendToolResponses(batchedResponses)
+                } finally {
+                    activeToolsInFlight.addAndGet(-calls.size)
+                }
+            }
         }
 
         override fun onToolCall(id: String, name: String, args: JSONObject) {

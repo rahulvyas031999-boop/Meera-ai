@@ -18,6 +18,9 @@ class GeminiLive(private val http: OkHttpClient, private val ev: Events) {
         fun onInputText(t: String)
         fun onOutputText(t: String)
         fun onToolCall(id: String, name: String, args: JSONObject)
+        fun onToolCallsBatch(calls: List<Triple<String, String, JSONObject>>) {
+            for ((id, name, args) in calls) onToolCall(id, name, args)
+        }
         fun onInterrupted()
         fun onTurnComplete()
         fun onError(msg: String)
@@ -292,15 +295,17 @@ class GeminiLive(private val http: OkHttpClient, private val ev: Events) {
                 ev.onGoAway(parseMs(left))
             }
 
-            // Handle Live Tool Call
+            // Handle Live Tool Call (batch all parallel calls together to prevent double-speaking)
             j.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { calls ->
+                val batch = mutableListOf<Triple<String, String, JSONObject>>()
                 for (i in 0 until calls.length()) {
                     val call = calls.optJSONObject(i) ?: continue
                     val id = call.optString("id", "")
                     val name = call.optString("name", "")
                     val args = call.optJSONObject("args") ?: JSONObject()
-                    if (name.isNotBlank()) ev.onToolCall(id, name, args)
+                    if (name.isNotBlank()) batch.add(Triple(id, name, args))
                 }
+                if (batch.isNotEmpty()) ev.onToolCallsBatch(batch)
             }
 
             val sc = j.optJSONObject("serverContent") ?: return
@@ -317,6 +322,21 @@ class GeminiLive(private val http: OkHttpClient, private val ev: Events) {
             if (sc.optBoolean("turnComplete")) ev.onTurnComplete()
         } catch (_: Exception) {
         }
+    }
+
+    fun sendToolResponses(responses: List<Triple<String, String, String>>) {
+        if (!ready || responses.isEmpty()) return
+        val arr = JSONArray()
+        for ((id, name, resultText) in responses) {
+            arr.put(
+                JSONObject()
+                    .put("id", id)
+                    .put("name", name)
+                    .put("response", JSONObject().put("result", resultText))
+            )
+        }
+        val respObj = JSONObject().put("toolResponse", JSONObject().put("functionResponses", arr))
+        ws?.send(respObj.toString())
     }
 
     fun sendToolResponse(id: String, name: String, resultText: String) {
