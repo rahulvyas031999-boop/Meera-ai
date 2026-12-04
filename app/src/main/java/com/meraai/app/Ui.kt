@@ -457,6 +457,15 @@ fun Dashboard(vm: VoiceViewModel, onMic: () -> Unit, onOpenSetup: () -> Unit = {
                     ) { scope.launch { drawer.close() }; MeeraFileVault.openVaultScreen() }
                     MeeraFileVaultOverlay(vm)
 
+                    val waRules by MeeraWhatsAppConnector.rulesFlow.collectAsState()
+                    DrawerMenuItem(
+                        "WhatsApp Connector",
+                        Icons.Rounded.ChatBubble,
+                        if (waRules.isEmpty()) "Setup" else "${waRules.size} rules",
+                        p.accentSuccess
+                    ) { scope.launch { drawer.close() }; MeeraWhatsAppConnector.openConnectorScreen() }
+                    MeeraWhatsAppConnectorOverlay(vm)
+
                     DrawerMenuItem("Live Info Panel", Icons.Rounded.Public, "News", p.accentSecondary) {
                         scope.launch { drawer.close() }; MeeraInfoPanel.openPanel()
                     }
