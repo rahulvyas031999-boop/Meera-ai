@@ -59,7 +59,7 @@ object MeeraWhatsAppConnector {
     private const val RULES_FILE = "rules.json"
     private const val LOGS_FILE = "notif_index.json"
     private const val MAX_LOGS = 500
-    private const val MAX_MEDIA_PER_RUN = 8
+    private const val MAX_MEDIA_PER_RUN = 12
     private const val MAX_PDF_BYTES = 8L * 1024L * 1024L
 
     val rulesFlow = MutableStateFlow<List<WhatsAppRule>>(emptyList())
@@ -124,7 +124,7 @@ object MeeraWhatsAppConnector {
         WhatsAppRule(
             id = "rfd_daily",
             name = "RFD Daily Billing",
-            targetChats = listOf("RFD Billing Group", "आरएफडी कॉटन मिल"),
+            targetChats = listOf("RFD COTTON BILL GROUP", "RFD Billing Group", "आरएफडी कॉटन मिल"),
             isArchived = false,
             dataScope = "ALL",
             timeRange = "TODAY",
@@ -376,13 +376,19 @@ object MeeraWhatsAppConnector {
 
         val docDirs = listOf(
             File(extRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents"),
+            File(extRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Documents/Private"),
             File(extRoot, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Documents"),
-            File(extRoot, "WhatsApp/Media/WhatsApp Documents")
+            File(extRoot, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Documents/Private"),
+            File(extRoot, "WhatsApp/Media/WhatsApp Documents"),
+            File(extRoot, "WhatsApp/Media/WhatsApp Documents/Private")
         )
         val imgDirs = listOf(
             File(extRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images"),
+            File(extRoot, "Android/media/com.whatsapp/WhatsApp/Media/WhatsApp Images/Private"),
             File(extRoot, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Images"),
-            File(extRoot, "WhatsApp/Media/WhatsApp Images")
+            File(extRoot, "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/WhatsApp Business Images/Private"),
+            File(extRoot, "WhatsApp/Media/WhatsApp Images"),
+            File(extRoot, "WhatsApp/Media/WhatsApp Images/Private")
         )
 
         val found = ArrayList<ScannedWaMedia>()
@@ -425,7 +431,7 @@ object MeeraWhatsAppConnector {
             .take(limit)
     }
 
-    fun executeRule(ctx: Context, rule: WhatsAppRule): ToolExecutionResult {
+    fun executeRule(ctx: Context, rule: WhatsAppRule, selectedMediaOverride: List<ScannedWaMedia>? = null): ToolExecutionResult {
         ensureLoaded(ctx)
         val apiKey = Prefs(ctx).getTaskApiKey()
         if (apiKey.isBlank()) {
@@ -435,8 +441,11 @@ object MeeraWhatsAppConnector {
         runningRuleIdFlow.value = rule.id
         try {
             val matchedLogs = getMatchingLogs(ctx, rule.targetChats, rule.timeRange)
-            val scannedMedia = if (rule.dataScope.equals("TEXT", true)) emptyList()
-            else scanWhatsAppMedia(rule.dataScope, rule.timeRange, MAX_MEDIA_PER_RUN)
+            val scannedMedia = when {
+                selectedMediaOverride != null -> selectedMediaOverride.take(MAX_MEDIA_PER_RUN)
+                rule.dataScope.equals("TEXT", true) -> emptyList()
+                else -> scanWhatsAppMedia(rule.dataScope, rule.timeRange, MAX_MEDIA_PER_RUN)
+            }
 
             if (matchedLogs.isEmpty() && scannedMedia.isEmpty()) {
                 val permNote = if (!hasAllFilesAccess()) {

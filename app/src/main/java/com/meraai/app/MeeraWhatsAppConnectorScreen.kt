@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,6 +100,22 @@ fun MeeraWhatsAppConnectorOverlay(vm: VoiceViewModel) {
     var showEditor by remember { mutableStateOf(false) }
     var lastRunBanner by remember { mutableStateOf("") }
     var lastRunWasFile by remember { mutableStateOf(false) }
+    var previewRule by remember { mutableStateOf<WhatsAppRule?>(null) }
+
+    fun launchRuleExecution(ruleToRun: WhatsAppRule, selectedFiles: List<ScannedWaMedia>?) {
+        val countNote = if (selectedFiles != null) " (${selectedFiles.size} चुनी गई फ़ाइलें)" else ""
+        lastRunBanner = "⏳ रूल '${ruleToRun.name}' चल रहा है$countNote..."
+        lastRunWasFile = false
+        scope.launch {
+            val res = withContext(Dispatchers.IO) {
+                MeeraWhatsAppConnector.executeRule(ctx, ruleToRun, selectedFiles)
+            }
+            val okFile = res.rawDataForAi.contains("VERIFIED_SUCCESS") && !ruleToRun.outputFormat.equals("SUMMARY", true)
+            lastRunBanner = res.spokenReply
+            lastRunWasFile = okFile
+            Toast.makeText(ctx, res.spokenReply.take(80), Toast.LENGTH_LONG).show()
+        }
+    }
 
     LaunchedEffect(show) {
         if (show) {
@@ -319,16 +339,10 @@ fun MeeraWhatsAppConnectorOverlay(vm: VoiceViewModel) {
                                 isRunning = isRunning,
                                 anyRunning = runningRuleId != null,
                                 onRun = {
-                                    lastRunBanner = "⏳ रूल '${rule.name}' चल रहा है (WhatsApp डेटा + Gemini एक्सट्रैक्शन)..."
-                                    lastRunWasFile = false
-                                    scope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            MeeraWhatsAppConnector.executeRule(ctx, rule)
-                                        }
-                                        val okFile = res.rawDataForAi.contains("VERIFIED_SUCCESS") && !rule.outputFormat.equals("SUMMARY", true)
-                                        lastRunBanner = res.spokenReply
-                                        lastRunWasFile = okFile
-                                        Toast.makeText(ctx, res.spokenReply.take(80), Toast.LENGTH_LONG).show()
+                                    if (rule.dataScope.equals("TEXT", true)) {
+                                        launchRuleExecution(rule, null)
+                                    } else {
+                                        previewRule = rule
                                     }
                                 },
                                 onEdit = {
@@ -345,6 +359,18 @@ fun MeeraWhatsAppConnectorOverlay(vm: VoiceViewModel) {
                 }
             }
         }
+    }
+
+    previewRule?.let { pRule ->
+        WhatsAppFilePreviewDialog(
+            ctx = ctx,
+            rule = pRule,
+            onDismiss = { previewRule = null },
+            onConfirmRun = { updatedRule, chosenMedia ->
+                previewRule = null
+                launchRuleExecution(updatedRule, chosenMedia)
+            }
+        )
     }
 
     if (showEditor) {
@@ -662,6 +688,238 @@ private fun WhatsAppRuleEditorDialog(
                         }
                     ) {
                         Text("Save Rule", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WhatsAppFilePreviewDialog(
+    ctx: Context,
+    rule: WhatsAppRule,
+    onDismiss: () -> Unit,
+    onConfirmRun: (WhatsAppRule, List<ScannedWaMedia>) -> Unit
+) {
+    val p = LocalMeeraColors.current
+    val timeFmt = remember { SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()) }
+
+    var activeRange by remember(rule.id) { mutableStateOf(rule.timeRange) }
+    var scannedFiles by remember(rule.id) { mutableStateOf<List<ScannedWaMedia>>(emptyList()) }
+    var matchedLogsCount by remember(rule.id) { mutableIntStateOf(0) }
+    var scanning by remember(rule.id) { mutableStateOf(true) }
+    val checkedMap = remember(rule.id) { mutableStateMapOf<String, Boolean>() }
+
+    LaunchedEffect(rule.id, activeRange) {
+        scanning = true
+        val (files, logsCnt) = withContext(Dispatchers.IO) {
+            val f = MeeraWhatsAppConnector.scanWhatsAppMedia(rule.dataScope, activeRange, 25)
+            val l = MeeraWhatsAppConnector.getMatchingLogs(ctx, rule.targetChats, activeRange).size
+            f to l
+        }
+        scannedFiles = files
+        matchedLogsCount = logsCnt
+        checkedMap.clear()
+        files.take(12).forEach { checkedMap[it.path] = true }
+        scanning = false
+    }
+
+    val selectedList = scannedFiles.filter { checkedMap[it.path] == true }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = p.panel,
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 20.dp)
+                .border(1.dp, p.cardBorder, RoundedCornerShape(20.dp))
+        ) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "Select WhatsApp Files",
+                            color = p.textPrimary,
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "${rule.name} • ${rule.outputFormat} • $matchedLogsCount msgs",
+                            color = p.textSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = p.textSecondary)
+                    }
+                }
+
+                SelectChipRow(
+                    label = "Time Range (Files & Private Folder)",
+                    options = listOf("TODAY", "YESTERDAY", "LAST_7_DAYS", "ALL_RECENT"),
+                    selected = activeRange
+                ) { activeRange = it }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Found: ${scannedFiles.size} • Selected: ${selectedList.size} (Max 12)",
+                        color = p.accentSuccess,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            "Select All",
+                            color = p.accentPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                checkedMap.clear()
+                                scannedFiles.take(12).forEach { checkedMap[it.path] = true }
+                            }
+                        )
+                        Text(
+                            "Clear",
+                            color = p.textSecondary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable { checkedMap.clear() }
+                        )
+                    }
+                }
+
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 120.dp, max = 340.dp)
+                ) {
+                    when {
+                        scanning -> {
+                            Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = p.accentPrimary, strokeWidth = 2.5.dp)
+                            }
+                        }
+                        scannedFiles.isEmpty() -> {
+                            Box(Modifier.fillMaxWidth().height(120.dp).padding(8.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "इस टाइम रेंज ($activeRange) में WhatsApp Documents / Private फ़ोल्डर में कोई बिल फ़ाइल नहीं मिली। ऊपर से TODAY या LAST_7_DAYS चुनें, या पहले WhatsApp में बिल PDF डाउनलोड करें।",
+                                    color = p.textSecondary,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                        }
+                        else -> {
+                            LazyColumn(
+                                Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(scannedFiles, key = { it.path }) { item ->
+                                    val isChecked = checkedMap[item.path] == true
+                                    val isPrivate = item.sourceDir.equals("Private", true)
+                                    val sizeKb = (item.sizeBytes / 1024L).coerceAtLeast(1L)
+                                    Surface(
+                                        color = if (isChecked) p.accentPrimary.copy(alpha = 0.08f) else p.card,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(
+                                                1.dp,
+                                                if (isChecked) p.accentPrimary.copy(alpha = 0.5f) else p.cardBorder,
+                                                RoundedCornerShape(12.dp)
+                                            )
+                                            .clickable { checkedMap[item.path] = !isChecked }
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Checkbox(
+                                                checked = isChecked,
+                                                onCheckedChange = { checkedMap[item.path] = it },
+                                                colors = CheckboxDefaults.colors(
+                                                    checkedColor = p.accentPrimary,
+                                                    uncheckedColor = p.textSecondary
+                                                )
+                                            )
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    item.name,
+                                                    color = p.textPrimary,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    SmallRuleTag(item.kind, p.accentPrimary)
+                                                    if (isPrivate) {
+                                                        SmallRuleTag("Private", Color(0xFFF59E0B))
+                                                    }
+                                                    Text(
+                                                        "${sizeKb} KB • ${timeFmt.format(Date(item.lastModified))}",
+                                                        color = p.textSecondary,
+                                                        fontSize = 10.5.sp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = p.card,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.clickable { onDismiss() }
+                    ) {
+                        Text(
+                            "Cancel",
+                            color = p.textSecondary,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    val canRun = selectedList.isNotEmpty() || matchedLogsCount > 0
+                    Surface(
+                        color = if (canRun) p.accentSuccess else p.cardBorder,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.clickable(enabled = canRun) {
+                            onConfirmRun(rule.copy(timeRange = activeRange), selectedList)
+                        }
+                    ) {
+                        Text(
+                            "Run (${selectedList.size} Files)",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                        )
                     }
                 }
             }
