@@ -94,6 +94,11 @@ class MeeraNotificationService : NotificationListenerService() {
         if (title.isNotBlank() || text.isNotBlank()) {
             recentNotifs.add(NotifItem(pkg, title, text, System.currentTimeMillis()))
             while (recentNotifs.size > 25) recentNotifs.removeAt(0)
+            if (pkg.contains("whatsapp", ignoreCase = true)) {
+                val isGrp = ex.getBoolean("android.isGroupConversation", false)
+                val convTitle = ex.getCharSequence("android.conversationTitle")?.toString()?.trim().orEmpty()
+                MeeraWhatsAppConnector.recordNotification(applicationContext, pkg, title, text, isGrp, convTitle)
+            }
 
             val actions = n.actions
             if (actions != null) {
