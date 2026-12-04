@@ -387,7 +387,7 @@ fun Dashboard(vm: VoiceViewModel, onMic: () -> Unit, onOpenSetup: () -> Unit = {
                     val bgRunning = bgTasks.firstOrNull { it.status == "RUNNING" }
                     val patcherUi by MeeraCodePatcher.state.collectAsState()
 
-                    DrawerMenuItem("API Key", Icons.Rounded.Key, if (ui.hasKey) "Saved" else "Add", if (ui.hasKey) p.accentSuccess else p.warning) {
+                    DrawerMenuItem("API Key Vault", Icons.Rounded.Key, if (ui.hasKey) "${Prefs(logCtx).getApiKeySlots().size} Keys" else "Add", if (ui.hasKey) p.accentSuccess else p.warning) {
                         scope.launch { drawer.close() }; showKey = true
                     }
                     DrawerMenuItem(
@@ -846,9 +846,9 @@ fun Dashboard(vm: VoiceViewModel, onMic: () -> Unit, onOpenSetup: () -> Unit = {
     MeeraDailyTasksDialog(vm)
 
     if (showKey) {
-        KeyDialog(
-            hasKey = ui.hasKey,
-            onSave = { vm.saveKey(it); showKey = false },
+        MultiApiKeyVaultDialog(
+            ctx = orbCtx,
+            onSaved = { vm.saveKey(it); showKey = false },
             onDismiss = { showKey = false }
         )
     }
@@ -858,7 +858,8 @@ fun Dashboard(vm: VoiceViewModel, onMic: () -> Unit, onOpenSetup: () -> Unit = {
 
     val exportDialogState by MeeraRepoExporter.state.collectAsState()
     if (showGitHubVault) {
-        GitHubTokenVaultDialog(
+        PremiumGitHubTokenVaultDialog(
+            ctx = orbCtx,
             hasSavedToken = MeeraTokenVault.hasToken(orbCtx),
             isForPrivateDownload = privateRepoPrompt,
             onSaveAndDownload = { tok, shouldSave ->

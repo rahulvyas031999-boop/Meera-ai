@@ -136,6 +136,7 @@ data class PatcherUiState(
     val verifiedHealthMap: Map<String, CodingModelHealth> = emptyMap(),
     val verifyingModels: Boolean = false,
     val verifySummary: String = "",
+    val selectedProbeSlotId: Int = 1,
     val hydrogenBusyPrompt: Boolean = false,
     val hydrogenWaitingAuto: Boolean = false,
     val hydrogenWaitStatus: String = "",
@@ -327,6 +328,10 @@ object MeeraCodePatcher {
         }
     }
 
+    fun setProbeApiKeySlot(slotId: Int) {
+        state.value = state.value.copy(selectedProbeSlotId = slotId.coerceAtLeast(1))
+    }
+
     fun verifyModelsOnApiKey(ctx: Context, customModelToCheck: String = "", apiKeySlotId: Int = -1) {
         ensurePrefsLoaded(ctx)
         val prefs = Prefs(ctx)
@@ -409,7 +414,8 @@ object MeeraCodePatcher {
                     saveCuratedModels(ctx, updated)
                 }
 
-                val summary = "✅ जाँच पूरी: ${candidates.size} मॉडल्स में से $activeCount अभी तुरंत सक्रिय (OK) हैं।"
+                val slotTag = if (apiKeySlotId > 0) " (API Key #$apiKeySlotId)" else ""
+                val summary = "✅ जाँच पूरी$slotTag: ${candidates.size} मॉडल्स में से $activeCount अभी तुरंत सक्रिय (OK) हैं।"
                 MeeraBackgroundMonitor.completeTask(bgId, true, summary)
                 state.value = state.value.copy(verifyingModels = false, verifySummary = summary)
             } catch (e: Exception) {
@@ -1823,7 +1829,7 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                                 Modifier
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(Brush.linearGradient(listOf(Color(0xFF5B8CFF), Color(0xFF2EE6A8))))
-                                    .clickable(enabled = !ui.verifyingModels) { MeeraCodePatcher.verifyModelsOnApiKey(ctx) }
+                                    .clickable(enabled = !ui.verifyingModels) { MeeraCodePatcher.verifyModelsOnApiKey(ctx, "", ui.selectedProbeSlotId) }
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
                             ) {
                                 Text(
@@ -1832,6 +1838,35 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
+                            }
+                        }
+
+                        val keySlots = remember(ui.verifyingModels, ui.selectedProbeSlotId) { Prefs(ctx).getApiKeySlots() }
+                        if (keySlots.isNotEmpty()) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Check on:", color = palette.textSecondary, fontSize = 11.sp)
+                                keySlots.forEach { ks ->
+                                    val sel = ui.selectedProbeSlotId == ks.id
+                                    Box(
+                                        Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (sel) Color(0xFF5B8CFF) else palette.panel)
+                                            .border(1.dp, if (sel) Color(0xFF5B8CFF) else palette.cardBorder, RoundedCornerShape(8.dp))
+                                            .clickable { MeeraCodePatcher.setProbeApiKeySlot(ks.id) }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            ks.label,
+                                            color = if (sel) Color.White else palette.textPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -1946,7 +1981,7 @@ fun MeeraCodePatcherScreen(onBack: () -> Unit, onOpenTokenVault: () -> Unit) {
                                     .clickable(enabled = customModelId.isNotBlank() && !ui.verifyingModels) {
                                         val toTest = customModelId.trim()
                                         customModelId = ""
-                                        MeeraCodePatcher.verifyModelsOnApiKey(ctx, toTest)
+                                        MeeraCodePatcher.verifyModelsOnApiKey(ctx, toTest, ui.selectedProbeSlotId)
                                     }
                                     .padding(horizontal = 10.dp, vertical = 12.dp)
                             ) {

@@ -346,10 +346,36 @@ object MeeraMemoryManager {
         } catch (_: Exception) {}
     }
 
+    @Volatile private var legacyFileMemoriesPurged = false
+
+    fun purgeFileMemories(ctx: Context) {
+        if (legacyFileMemoriesPurged) return
+        legacyFileMemoriesPurged = true
+        try {
+            db(ctx).delete(
+                "long_term_memories",
+                "category = ? OR content LIKE ?",
+                arrayOf("file", "शेयर/सेव फ़ाइल%")
+            )
+            val sp = ctx.applicationContext.getSharedPreferences("mera_ai", Context.MODE_PRIVATE)
+            val raw = sp.getString("memories_json", null)
+            if (!raw.isNullOrBlank()) {
+                val arr = org.json.JSONArray(raw)
+                val clean = org.json.JSONArray()
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i, "")
+                    if (s.isNotBlank() && !s.startsWith("शेयर/सेव फ़ाइल")) clean.put(s)
+                }
+                sp.edit().putString("memories_json", clean.toString()).apply()
+            }
+        } catch (_: Exception) {}
+    }
+
     fun getAllMemoryStrings(ctx: Context): List<String> =
         getAllMemoryRecords(ctx).map { it.content }
 
     private fun getAllMemoryRecords(ctx: Context): List<MemoryRecord> {
+        purgeFileMemories(ctx)
         val out = ArrayList<MemoryRecord>()
         try {
             val c = db(ctx).rawQuery(
