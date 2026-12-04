@@ -450,6 +450,45 @@ object MeeraTools {
         )
         funcs.put(
             JSONObject()
+                .put("name", "open_whatsapp_connector")
+                .put("description", "Open Meera's WhatsApp Connector & Custom Rules screen so Rahul can view, edit, or 1-tap run saved WhatsApp billing/dispatch rules.")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "list_whatsapp_rules")
+                .put("description", "List all saved WhatsApp Connector custom rules with their target groups, time range, output format, and last run status.")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "create_whatsapp_rule")
+                .put("description", "Create or update a saved WhatsApp Connector custom rule (target group/chat, archived flag, data scope, time range, custom columns/prompt, and output format).")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("rule_name", JSONObject().put("type", "STRING").put("description", "Short name of the rule, e.g. 'RFD Daily Billing' or 'Denim Dispatch'"))
+                        .put("target_chats", JSONObject().put("type", "STRING").put("description", "Comma-separated WhatsApp group or contact names (leave empty for all chats)"))
+                        .put("is_archived", JSONObject().put("type", "BOOLEAN").put("description", "true if the target group/chat is inside WhatsApp Archived chats"))
+                        .put("data_scope", JSONObject().put("type", "STRING").put("description", "ALL, PDF, IMAGE, or TEXT (default ALL)"))
+                        .put("time_range", JSONObject().put("type", "STRING").put("description", "TODAY, YESTERDAY, LAST_7_DAYS, or ALL_RECENT (default TODAY)"))
+                        .put("custom_prompt", JSONObject().put("type", "STRING").put("description", "Exact columns, fields, or extraction instructions requested by Rahul"))
+                        .put("output_format", JSONObject().put("type", "STRING").put("description", "EXCEL, PDF, WORD, or SUMMARY (default EXCEL)")))
+                    .put("required", JSONArray().put("rule_name").put("custom_prompt")))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "run_whatsapp_rule")
+                .put("description", "Run a saved WhatsApp Connector rule by name (e.g. 'RFD Daily Billing') OR execute an ad-hoc WhatsApp bill/dispatch extraction from any group/chat (normal or archived) into Excel, PDF, Word, or voice summary.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("rule_query", JSONObject().put("type", "STRING").put("description", "Saved rule name or keyword (leave empty for ad-hoc extraction)"))
+                        .put("target_chats", JSONObject().put("type", "STRING").put("description", "Optional comma-separated group/chat names for ad-hoc extraction or override"))
+                        .put("time_range", JSONObject().put("type", "STRING").put("description", "Optional override: TODAY, YESTERDAY, LAST_7_DAYS, or ALL_RECENT"))
+                        .put("output_format", JSONObject().put("type", "STRING").put("description", "Optional override: EXCEL, PDF, WORD, or SUMMARY"))
+                        .put("custom_prompt", JSONObject().put("type", "STRING").put("description", "Optional custom columns/extraction prompt for ad-hoc requests"))))
+        )
+        funcs.put(
+            JSONObject()
                 .put("name", "analyze_shared_file")
                 .put("description", "Read, inspect, summarize, or answer any question about a photo, PDF, Excel (.xlsx/.csv), Word (.docx), or text file that the user shared or attached to Meera AI.")
                 .put("parameters", JSONObject().put("type", "OBJECT")
@@ -1157,6 +1196,118 @@ object MeeraTools {
                 val fQuery = args.optString("file_query", "").trim()
                 val rec = args.optString("recipient", "").trim()
                 sendFileOnWhatsAppTool(ctx, fQuery, rec)
+            }
+            "open_whatsapp_connector" -> {
+                MeeraWhatsAppConnector.ensureLoaded(ctx)
+                MeeraWhatsAppConnector.openConnectorScreen()
+                ToolExecutionResult(
+                    true, name,
+                    "WhatsApp Connector और Custom Rules स्क्रीन खोल दी है।",
+                    "VERIFIED_SUCCESS: Opened WhatsApp Connector UI (${MeeraWhatsAppConnector.rulesFlow.value.size} saved rules)."
+                )
+            }
+            "list_whatsapp_rules" -> {
+                MeeraWhatsAppConnector.ensureLoaded(ctx)
+                val list = MeeraWhatsAppConnector.rulesFlow.value
+                if (list.isEmpty()) {
+                    ToolExecutionResult(
+                        true, name,
+                        "अभी कोई WhatsApp Custom Rule सेव नहीं है। चाहें तो मैं नया रूल बना दूँ?",
+                        "VERIFIED_SUCCESS: 0 saved WhatsApp rules."
+                    )
+                } else {
+                    val summary = list.joinToString("\n") { r ->
+                        "- ${r.name} | Chats=${r.targetChats.joinToString(", ").ifBlank { "All" }} | Archived=${r.isArchived} | Scope=${r.dataScope} | Range=${r.timeRange} | Format=${r.outputFormat} | Last=${r.lastRunStatus.ifBlank { "Never" }}"
+                    }
+                    ToolExecutionResult(
+                        true, name,
+                        "आपके ${list.size} WhatsApp रूल्स सेव हैं: ${list.joinToString(", ") { it.name }}।",
+                        "VERIFIED_SUCCESS: Saved WhatsApp Rules (${list.size}):\n$summary"
+                    )
+                }
+            }
+            "create_whatsapp_rule" -> {
+                val rName = args.optString("rule_name", "").trim().ifBlank { "WhatsApp Rule" }
+                val chatsRaw = args.optString("target_chats", "").trim()
+                val chats = chatsRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                val archived = args.optBoolean("is_archived", false)
+                val scope = args.optString("data_scope", "ALL").trim().uppercase().ifBlank { "ALL" }
+                val range = args.optString("time_range", "TODAY").trim().uppercase().ifBlank { "TODAY" }
+                val prompt = args.optString("custom_prompt", "").trim()
+                val fmt = args.optString("output_format", "EXCEL").trim().uppercase().ifBlank { "EXCEL" }
+                val existing = MeeraWhatsAppConnector.findRule(ctx, rName)
+                val rule = WhatsAppRule(
+                    id = existing?.id ?: java.util.UUID.randomUUID().toString().take(8),
+                    name = rName,
+                    targetChats = chats,
+                    isArchived = archived,
+                    dataScope = scope,
+                    timeRange = range,
+                    customPrompt = prompt,
+                    outputFormat = fmt
+                )
+                MeeraWhatsAppConnector.saveRule(ctx, rule)
+                ToolExecutionResult(
+                    true, name,
+                    "WhatsApp कस्टम रूल '$rName' सेव हो गया है—अब आप इसे 1-टैप या वॉइस से कभी भी चला सकते हैं।",
+                    "VERIFIED_SUCCESS: Saved WhatsAppRule id=${rule.id} name='${rule.name}' format=${rule.outputFormat}."
+                )
+            }
+            "run_whatsapp_rule" -> {
+                MeeraWhatsAppConnector.ensureLoaded(ctx)
+                val rq = args.optString("rule_query", "").trim()
+                val chatsOverride = args.optString("target_chats", "").trim()
+                    .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                val rangeOverride = args.optString("time_range", "").trim().uppercase()
+                val fmtOverride = args.optString("output_format", "").trim().uppercase()
+                val promptOverride = args.optString("custom_prompt", "").trim()
+
+                val baseRule = if (rq.isNotBlank()) MeeraWhatsAppConnector.findRule(ctx, rq) else null
+                val targetRule = when {
+                    baseRule != null -> baseRule.copy(
+                        targetChats = if (chatsOverride.isNotEmpty()) chatsOverride else baseRule.targetChats,
+                        timeRange = rangeOverride.ifBlank { baseRule.timeRange },
+                        outputFormat = fmtOverride.ifBlank { baseRule.outputFormat },
+                        customPrompt = promptOverride.ifBlank { baseRule.customPrompt }
+                    )
+                    promptOverride.isNotBlank() || chatsOverride.isNotEmpty() -> WhatsAppRule(
+                        id = "adhoc_${System.currentTimeMillis() % 10000}",
+                        name = rq.ifBlank { chatsOverride.firstOrNull() ?: "WhatsApp Report" },
+                        targetChats = chatsOverride,
+                        isArchived = false,
+                        dataScope = "ALL",
+                        timeRange = rangeOverride.ifBlank { "TODAY" },
+                        customPrompt = promptOverride.ifBlank {
+                            "Extract Bill No, Date, Prepared By, Party Name, Quality, Rolls, Weight (0.00), and Grand Total."
+                        },
+                        outputFormat = fmtOverride.ifBlank { "EXCEL" }
+                    )
+                    else -> MeeraWhatsAppConnector.rulesFlow.value.firstOrNull()
+                }
+
+                if (targetRule == null) {
+                    ToolExecutionResult(
+                        true, name,
+                        "कोई matching WhatsApp रूल नहीं मिला। कृपया रूल का नाम या ग्रुप बताइए।",
+                        "ERROR: No matching WhatsApp rule found."
+                    )
+                } else {
+                    val appCtx = ctx.applicationContext
+                    Thread({
+                        val res = MeeraWhatsAppConnector.executeRule(appCtx, targetRule)
+                        val ok = res.rawDataForAi.contains("VERIFIED_SUCCESS")
+                        MeeraTaskOrchestrator.onTaskUpdate?.invoke(
+                            "WhatsApp Rule: ${targetRule.name}",
+                            ok,
+                            res.spokenReply
+                        )
+                    }, "MeeraWaRuleRunner").start()
+                    ToolExecutionResult(
+                        true, name,
+                        "ठीक है, '${targetRule.name}' WhatsApp रूल बैकग्राउंड में चला दिया है—तैयार होते ही बताती हूँ।",
+                        "STARTED_IN_BACKGROUND: Executing WhatsApp Connector rule '${targetRule.name}' (${targetRule.timeRange}, ${targetRule.outputFormat}). Report back calmly once the background worker finishes."
+                    )
+                }
             }
             "analyze_shared_file" -> {
                 val q = args.optString("question", "").trim()
