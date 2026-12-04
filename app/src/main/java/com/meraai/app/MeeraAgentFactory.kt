@@ -115,7 +115,7 @@ object MeeraAgentFactory {
         targetPlatform: String = "Python / Google Colab"
     ): ToolExecutionResult {
         val prefs = Prefs(ctx)
-        val key = prefs.apiKey
+        val key = prefs.getTaskApiKey()
         if (key.isBlank()) {
             return ToolExecutionResult(true, "generate_professional_code", "पहले API Key डालनी होगी।", "ERROR: Missing API Key")
         }
@@ -195,7 +195,7 @@ CRITICAL ENGINEERING RULES:
 
     fun spawnAndRun(ctx: Context, profession: String, taskDetails: String, deliveryMode: String = "auto"): ToolExecutionResult {
         val prefs = Prefs(ctx)
-        val key = prefs.apiKey
+        val key = prefs.getTaskApiKey()
         if (key.isBlank()) return ToolExecutionResult(true, "spawn_custom_agent", "पहले API Key डालनी होगी।", "ERROR: Missing API Key")
 
         lastError = ""
@@ -229,7 +229,7 @@ CRITICAL ENGINEERING RULES:
 
     fun askHydrogen(ctx: Context, request: String): ToolExecutionResult {
         val prefs = Prefs(ctx)
-        val key = prefs.apiKey
+        val key = prefs.getTaskApiKey()
         if (key.isBlank()) return ToolExecutionResult(true, "ask_hydrogen", "पहले API Key डालनी होगी।", "ERROR")
         lastError = ""
         val taskId = MeeraBackgroundMonitor.startTask("Hydrogen: ${request.take(40)}", "Hydrogen Direct", "gemini-4-hydrogen", "हाइड्रोजन सोच रहा है...", 20)

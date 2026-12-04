@@ -127,13 +127,8 @@ object MeeraFileVault {
     fun closeVaultScreen() { vaultScreenOpenFlow.value = false }
 
     private fun recordFileInLongTermMemory(ctx: Context, item: SharedFileItem) {
-        try {
-            val cleanPreview = item.extractedPreview.replace(Regex("\\s+"), " ").trim().take(120)
-            val note = "शेयर/सेव फ़ाइल [${item.kind}]: ${item.name} (${item.timeLabel}) — $cleanPreview"
-            MeeraMemoryManager.upsertMemory(ctx.applicationContext, note, category = "file", importance = 2)
-        } catch (e: Exception) {
-            MeeraDebugLog.log("VAULT", "SQLite memory sync error: ${e.message}")
-        }
+        // File details stay exclusively in MeeraFileVault (live-linked to system prompt via getVaultSummaryForPrompt).
+        // Do NOT duplicate file logs into the Memory tab.
     }
 
     fun deleteFile(ctx: Context, itemId: String): Boolean {
@@ -649,7 +644,7 @@ object MeeraFileVault {
     }
 
     fun analyzeFileWithGemini(ctx: Context, item: SharedFileItem, question: String): String {
-        val apiKey = Prefs(ctx).apiKey
+        val apiKey = Prefs(ctx).getTaskApiKey()
         if (apiKey.isBlank()) return "पहले Gemini API Key डालें ताकि मैं इस फ़ाइल को पढ़ सकूँ।"
         val prompt = question.trim().ifBlank { "इस फ़ाइल को ध्यान से पढ़ो और मुख्य जानकारी आसान Hinglish में समझाओ।" }
         val parts = JSONArray()

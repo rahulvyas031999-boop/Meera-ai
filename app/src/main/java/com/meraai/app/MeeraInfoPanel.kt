@@ -92,7 +92,7 @@ object MeeraInfoPanel {
         if (cleanQuery.isBlank()) {
             return ToolExecutionResult(true, "live_web_search", "क्या सर्च करना है बताइए?", "ERROR: empty search query")
         }
-        val apiKey = Prefs(ctx).apiKey
+        val apiKey = Prefs(ctx).getTaskApiKey()
         if (apiKey.isBlank()) {
             return ToolExecutionResult(true, "live_web_search", "पहले Gemini API Key डालें।", "ERROR: Missing API Key")
         }

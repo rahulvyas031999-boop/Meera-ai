@@ -427,7 +427,7 @@ object MeeraWhatsAppConnector {
 
     fun executeRule(ctx: Context, rule: WhatsAppRule): ToolExecutionResult {
         ensureLoaded(ctx)
-        val apiKey = Prefs(ctx).apiKey
+        val apiKey = Prefs(ctx).getTaskApiKey()
         if (apiKey.isBlank()) {
             return ToolExecutionResult(true, "run_whatsapp_rule", "पहले Gemini API Key सेट करें।", "ERROR: Missing API Key")
         }

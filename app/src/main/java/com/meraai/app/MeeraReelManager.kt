@@ -262,7 +262,7 @@ object MeeraReelManager {
         metadata: ReelVideoMetadata,
         userHint: String
     ): ReelCaptionResult = withContext(Dispatchers.IO) {
-        val apiKey = Prefs(ctx).apiKey
+        val apiKey = Prefs(ctx).getTaskApiKey()
         if (apiKey.isBlank()) {
             return@withContext ReelCaptionResult(
                 caption = "New Reel vibes ✨",

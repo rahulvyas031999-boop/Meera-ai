@@ -58,7 +58,7 @@ object MeeraFileStudio {
         fileQuery: String = "latest",
         fileTitle: String = ""
     ): ToolExecutionResult {
-        val apiKey = Prefs(ctx).apiKey
+        val apiKey = Prefs(ctx).getTaskApiKey()
         if (apiKey.isBlank()) {
             return ToolExecutionResult(true, "create_or_edit_file", "पहले Gemini API Key डालें।", "ERROR: Missing API Key")
         }

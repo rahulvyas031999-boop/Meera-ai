@@ -327,9 +327,10 @@ object MeeraCodePatcher {
         }
     }
 
-    fun verifyModelsOnApiKey(ctx: Context, customModelToCheck: String = "") {
+    fun verifyModelsOnApiKey(ctx: Context, customModelToCheck: String = "", apiKeySlotId: Int = -1) {
         ensurePrefsLoaded(ctx)
-        val apiKey = Prefs(ctx).apiKey
+        val prefs = Prefs(ctx)
+        val apiKey = if (apiKeySlotId > 0) prefs.getApiKeyBySlotId(apiKeySlotId) else prefs.getTaskApiKey()
         if (apiKey.isBlank()) {
             Toast.makeText(ctx, "पहले साइड मेन्यू से Gemini API Key डालें", Toast.LENGTH_LONG).show()
             return

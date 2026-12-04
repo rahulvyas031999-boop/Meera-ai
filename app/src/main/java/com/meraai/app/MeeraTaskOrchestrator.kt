@@ -261,7 +261,7 @@ object MeeraTaskOrchestrator {
     /** Full-Capability Autonomous UI Worker (Shares 100% of Meera's Memory, Workflows & Tools) */
     private suspend fun runSingleUiJob(ctx: Context, job: UiQueueJob) {
         val prefs = Prefs(ctx)
-        val rest = GeminiRest(workerHttp) { prefs.apiKey }
+        val rest = GeminiRest(workerHttp) { prefs.getTaskApiKey() }
         val svc = MeeraAccessibilityService.instance
         if (svc == null) {
             onTaskUpdate?.invoke(job.goal.take(40), false, "स्क्रीन का काम करने के लिए Accessibility सर्विस ऑन करनी होगी।")

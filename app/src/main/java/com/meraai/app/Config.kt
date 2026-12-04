@@ -157,9 +157,128 @@ class Prefs(ctx: Context) {
     private val appCtx = ctx.applicationContext
     private val sp = appCtx.getSharedPreferences("mera_ai", Context.MODE_PRIVATE)
 
+    data class ApiKeySlot(
+        val id: Int,
+        val label: String,
+        val key: String,
+        val enabled: Boolean = true
+    )
+
     var apiKey: String
-        get() = sp.getString("api_key", "") ?: ""
-        set(v) { sp.edit().putString("api_key", v.trim()).apply() }
+        get() = getVoiceApiKey()
+        set(v) {
+            val clean = v.trim()
+            val cur = getApiKeySlots().toMutableList()
+            if (cur.isEmpty()) {
+                if (clean.isNotEmpty()) {
+                    saveApiKeyVault(listOf(ApiKeySlot(1, "API Key 1", clean, true)), 1, emptyList())
+                } else {
+                    sp.edit().putString("api_key", "").apply()
+                }
+            } else {
+                val targetId = voiceApiKeySlotId
+                val idx = cur.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } ?: 0
+                cur[idx] = cur[idx].copy(key = clean, enabled = true)
+                saveApiKeyVault(cur, cur[idx].id, getTaskApiKeySlotIds())
+            }
+        }
+
+    var voiceApiKeySlotId: Int
+        get() = sp.getInt("voice_api_key_slot_id", 1)
+        set(v) { sp.edit().putInt("voice_api_key_slot_id", v).apply() }
+
+    fun getTaskApiKeySlotIds(): List<Int> {
+        val raw = sp.getString("task_api_key_slot_ids", "") ?: ""
+        return raw.split(",").mapNotNull { it.trim().toIntOrNull() }.distinct()
+    }
+
+    fun getApiKeySlots(): List<ApiKeySlot> {
+        val raw = sp.getString("api_keys_vault_json", null)
+        if (!raw.isNullOrBlank()) {
+            try {
+                val arr = JSONArray(raw)
+                val out = ArrayList<ApiKeySlot>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optInt("id", i + 1)
+                    val label = o.optString("label", "API Key $id").ifBlank { "API Key $id" }
+                    val key = o.optString("key", "").trim()
+                    val enabled = o.optBoolean("enabled", true)
+                    if (key.isNotEmpty()) out.add(ApiKeySlot(id, label, key, enabled))
+                }
+                if (out.isNotEmpty()) return out
+            } catch (_: Exception) {}
+        }
+        val legacy = (sp.getString("api_key", "") ?: "").trim()
+        return if (legacy.isNotEmpty()) listOf(ApiKeySlot(1, "API Key 1", legacy, true)) else emptyList()
+    }
+
+    fun saveApiKeyVault(slots: List<ApiKeySlot>, voiceSlotId: Int, taskSlotIds: List<Int>) {
+        val cleaned = slots.filter { it.key.trim().isNotEmpty() }.mapIndexed { idx, s ->
+            val slotId = idx + 1
+            ApiKeySlot(
+                id = slotId,
+                label = "API Key $slotId",
+                key = s.key.trim(),
+                enabled = s.enabled
+            )
+        }
+        val arr = JSONArray()
+        for (s in cleaned) {
+            arr.put(
+                org.json.JSONObject()
+                    .put("id", s.id)
+                    .put("label", s.label)
+                    .put("key", s.key)
+                    .put("enabled", s.enabled)
+            )
+        }
+        val validIds = cleaned.map { it.id }.toSet()
+        val finalVoiceId = if (voiceSlotId in validIds) voiceSlotId else (cleaned.firstOrNull { it.enabled }?.id ?: 1)
+        val finalTaskIds = taskSlotIds.filter { it in validIds }.distinct()
+        val activeVoiceKey = cleaned.firstOrNull { it.id == finalVoiceId }?.key
+            ?: cleaned.firstOrNull { it.enabled }?.key
+            ?: cleaned.firstOrNull()?.key
+            ?: ""
+        sp.edit()
+            .putString("api_keys_vault_json", arr.toString())
+            .putInt("voice_api_key_slot_id", finalVoiceId)
+            .putString("task_api_key_slot_ids", finalTaskIds.joinToString(","))
+            .putString("api_key", activeVoiceKey)
+            .apply()
+    }
+
+    fun getVoiceApiKey(): String {
+        val slots = getApiKeySlots()
+        if (slots.isEmpty()) return (sp.getString("api_key", "") ?: "").trim()
+        val vId = voiceApiKeySlotId
+        return slots.firstOrNull { it.id == vId && it.enabled }?.key
+            ?: slots.firstOrNull { it.enabled }?.key
+            ?: slots.firstOrNull()?.key
+            ?: (sp.getString("api_key", "") ?: "").trim()
+    }
+
+    fun getTaskApiKey(preferenceIndex: Int = 0): String {
+        val enabledSlots = getApiKeySlots().filter { it.enabled }
+        if (enabledSlots.isEmpty()) return getVoiceApiKey()
+        val explicitTaskIds = getTaskApiKeySlotIds()
+        if (explicitTaskIds.isNotEmpty()) {
+            val ordered = explicitTaskIds.mapNotNull { tid -> enabledSlots.firstOrNull { it.id == tid } }
+            if (ordered.isNotEmpty()) {
+                return ordered[preferenceIndex.coerceAtLeast(0) % ordered.size].key
+            }
+        }
+        val vId = voiceApiKeySlotId
+        val nonVoice = enabledSlots.filter { it.id != vId }
+        if (nonVoice.isNotEmpty()) {
+            return nonVoice[preferenceIndex.coerceAtLeast(0) % nonVoice.size].key
+        }
+        return getVoiceApiKey()
+    }
+
+    fun getApiKeyBySlotId(slotId: Int): String {
+        return getApiKeySlots().firstOrNull { it.id == slotId }?.key ?: getVoiceApiKey()
+    }
 
     var mode: Mode
         get() = runCatching { Mode.valueOf(sp.getString("mode", "LIVE") ?: "LIVE") }.getOrDefault(Mode.LIVE)
@@ -252,6 +371,7 @@ class Prefs(ctx: Context) {
     fun addMemory(fact: String) {
         val clean = fact.trim()
         if (clean.length < 4) return
+        if (clean.startsWith("शेयर/सेव फ़ाइल")) return
         val cat = if (clean.startsWith("सीखा हुआ स्किल")) "skill" else "fact"
         MeeraMemoryManager.upsertMemory(appCtx, clean, category = cat, importance = if (cat == "skill") 3 else 2)
         val current = getLegacyMemories().toMutableList()

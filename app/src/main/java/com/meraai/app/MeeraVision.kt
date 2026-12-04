@@ -233,7 +233,7 @@ object MeeraVision {
     }
 
     private fun analyzeFrameWithGemini(ctx: Context, jpeg: ByteArray, question: String, isFront: Boolean): String {
-        val apiKey = Prefs(ctx).apiKey
+        val apiKey = Prefs(ctx).getTaskApiKey()
         if (apiKey.isBlank()) return ""
         val sideDesc = if (isFront) "front selfie camera facing the user" else "rear camera showing what is in front of the user"
         val prompt = "You are Meera AI looking live through the phone's $sideDesc. " +
