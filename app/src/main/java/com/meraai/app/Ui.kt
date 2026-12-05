@@ -2087,7 +2087,7 @@ private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
             }
             if (item.kind == "IMAGE") {
                 val uiNow by vm.ui.collectAsStateWithLifecycle()
-                val isBusyNow = uiNow.ai == "सोच रही हूँ…" || uiNow.lastToolStatus.startsWith("⏳")
+                val isBusyNow = uiNow.ai == "सोच रही हूँ…" || uiNow.lastToolStatus?.startsWith("⏳") == true
                 Surface(
                     color = if (isBusyNow) p.cardBorder else p.accentPrimary.copy(alpha = 0.15f),
                     shape = RoundedCornerShape(10.dp),
@@ -2099,7 +2099,7 @@ private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
                 }
             }
             val uiBanner by vm.ui.collectAsStateWithLifecycle()
-            val bannerBusy = uiBanner.ai == "सोच रही हूँ…" || uiBanner.lastToolStatus.startsWith("⏳")
+            val bannerBusy = uiBanner.ai == "सोच रही हूँ…" || uiBanner.lastToolStatus?.startsWith("⏳") == true
             if (bannerBusy) {
                 Surface(
                     color = p.warning.copy(alpha = 0.18f),
