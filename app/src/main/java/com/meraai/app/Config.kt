@@ -29,10 +29,10 @@ object Cfg {
     )
 
     val TTS_ENGINE_OPTIONS = listOf(
-        "gemini-3.8-flash-lite-tts" to "⚡ Fast Expressive TTS (~1.5s)",
-        "gemini-3.8-flash-tts" to "🎙️ Expressive HD TTS (~1.8s)",
-        "gemini-2.5-flash-preview-tts" to "🛡️ Stable Fallback TTS (~2.6s)",
-        "gemini-3.1-flash-tts-preview" to "🔊 Preview TTS (~2.9s)"
+        "gemini-3.8-flash-tts" to "🎙️ Expressive HD TTS (Companion)",
+        "gemini-3.8-flash-lite-tts" to "⚡ Fast Lite TTS (~1.5s)",
+        "gemini-3.1-flash-tts-preview" to "🔊 Preview TTS (~2.9s)",
+        "gemini-2.5-flash-preview-tts" to "🛡️ Legacy Fallback TTS"
     )
 
     val CHAT_MODELS = CHAT_BRAIN_OPTIONS.map { it.first }

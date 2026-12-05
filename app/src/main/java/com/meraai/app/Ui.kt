@@ -2086,35 +2086,48 @@ private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
                 Text("${item.kind} • ${(item.sizeBytes / 1024).coerceAtLeast(1)} KB • तैयार है", color = p.accentSuccess, fontSize = 10.5.sp)
             }
             if (item.kind == "IMAGE") {
+                val uiNow by vm.ui.collectAsStateWithLifecycle()
+                val isBusyNow = uiNow.ai == "सोच रही हूँ…" || uiNow.lastToolStatus.startsWith("⏳")
                 Surface(
-                    color = p.accentPrimary.copy(alpha = 0.15f),
+                    color = if (isBusyNow) p.cardBorder else p.accentPrimary.copy(alpha = 0.15f),
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.clickable {
+                    modifier = Modifier.clickable(enabled = !isBusyNow) {
                         vm.sendTextQuery("अभी जो फोटो शेयर की है उसे WhatsApp स्टेटस लगा दो", speakAloud = true)
                     }
                 ) {
-                    Text("Status", color = p.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                    Text("Status", color = if (isBusyNow) p.textSecondary else p.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                 }
             }
-            if (item.kind != "EXCEL") {
+            val uiBanner by vm.ui.collectAsStateWithLifecycle()
+            val bannerBusy = uiBanner.ai == "सोच रही हूँ…" || uiBanner.lastToolStatus.startsWith("⏳")
+            if (bannerBusy) {
                 Surface(
-                    color = p.accentPrimary.copy(alpha = 0.15f),
+                    color = p.warning.copy(alpha = 0.18f),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("⏳ जारी...", color = p.warning, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                }
+            } else {
+                if (item.kind != "EXCEL") {
+                    Surface(
+                        color = p.accentPrimary.copy(alpha = 0.15f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.clickable {
+                            vm.sendTextQuery("इस फ़ाइल के डेटा से लाइव फ़ॉर्मूला वाली Excel शीट बना दो", speakAloud = true)
+                        }
+                    ) {
+                        Text("Excel", color = p.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
+                    }
+                }
+                Surface(
+                    color = p.accentSuccess.copy(alpha = 0.15f),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.clickable {
-                        vm.sendTextQuery("इस फ़ाइल के डेटा से लाइव फ़ॉर्मूला वाली Excel शीट बना दो", speakAloud = true)
+                        vm.sendTextQuery("इस फ़ाइल को ध्यान से पढ़कर संक्षेप में समझाओ", speakAloud = true)
                     }
                 ) {
-                    Text("Excel", color = p.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
+                    Text("पढ़ो", color = p.accentSuccess, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                 }
-            }
-            Surface(
-                color = p.accentSuccess.copy(alpha = 0.15f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.clickable {
-                    vm.sendTextQuery("इस फ़ाइल को ध्यान से पढ़कर संक्षेप में समझाओ", speakAloud = true)
-                }
-            ) {
-                Text("पढ़ो", color = p.accentSuccess, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
             }
             Icon(
                 Icons.Rounded.Close,

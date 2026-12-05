@@ -62,6 +62,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     val isActive: Boolean get() = active
 
     private val requestInFlight = AtomicBoolean(false)
+    private val textQueryBusy = AtomicBoolean(false)
+    @Volatile private var lastTextQueryStr = ""
+    @Volatile private var lastTextQueryAt = 0L
 
     private var mic: MicRecorder? = null
     @Volatile private var player: PcmPlayer? = null
@@ -402,6 +405,31 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         }
     }
 
+    private fun buildSpokenCompanionText(raw: String, maxChars: Int = 340): String {
+        val noCode = raw.replace(Regex("```[\\s\\S]*?```"), " ")
+        val lines = noCode.lines()
+            .map { it.trim() }
+            .filter { ln ->
+                ln.isNotEmpty() &&
+                    !ln.startsWith("|") &&
+                    !ln.matches(Regex("^[-:|\\s]+$")) &&
+                    !ln.startsWith("http")
+            }
+        val joined = lines.joinToString(" ")
+            .replace(Regex("[*#_`~>•]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (joined.length <= maxChars) return joined
+        val cut = joined.take(maxChars)
+        val lastStop = maxOf(cut.lastIndexOf('।'), cut.lastIndexOf('.'), cut.lastIndexOf('?'), cut.lastIndexOf('!'))
+        return if (lastStop > maxChars / 2) cut.substring(0, lastStop + 1) else "$cut…"
+    }
+
+    private fun preferredCompanionTtsModel(): String {
+        val m = prefs.ttsModel
+        return if (m.isBlank() || m == "gemini-3.8-flash-lite-tts") "gemini-3.8-flash-tts" else m
+    }
+
     /** टेक्स्ट चैट या Quick Action बटन से सीधे कमांड/मैसेज भेजना */
     fun sendTextQuery(query: String, speakAloud: Boolean = false) {
         val clean = query.trim()
@@ -410,9 +438,22 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             _ui.update { it.copy(askKey = true, error = "पहले API Key डालें") }
             return
         }
+        val nowMs = System.currentTimeMillis()
+        if (clean.equals(lastTextQueryStr, ignoreCase = true) && (nowMs - lastTextQueryAt) < 4000L) {
+            _ui.update { it.copy(lastToolStatus = "⏳ Meera अभी उसी काम पर लगी है...") }
+            return
+        }
+        if (!textQueryBusy.compareAndSet(false, true)) {
+            _ui.update { it.copy(lastToolStatus = "⏳ पिछला काम पूरा हो रहा है, थोड़ा रुकें...") }
+            return
+        }
+        lastTextQueryStr = clean
+        lastTextQueryAt = nowMs
+        player?.flush()
         viewModelScope.launch(Dispatchers.IO) {
+            try {
             val startAt = System.currentTimeMillis()
-            _ui.update { it.copy(user = clean, ai = "सोच रही हूँ…", error = null) }
+            _ui.update { it.copy(user = clean, ai = "सोच रही हूँ…", lastToolStatus = "⏳ Meera काम कर रही है...", error = null) }
             appendChatLog("user", clean)
             autoLearnFromUser(clean)
 
@@ -428,7 +469,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 appendChatLog("model", toolRes.spokenReply)
                 if (speakAloud && toolRes.toolName != "switch_system_config") {
                     try {
-                        val pcm = rest.tts(toolRes.spokenReply, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
+                        val pcm = rest.tts(buildSpokenCompanionText(toolRes.spokenReply, 280), prefs.voice, preferredCompanionTtsModel(), prefs.persona, prefs.girlfriendMode)
                         val tempPlayer = player ?: PcmPlayer().also { player = it }
                         tempPlayer.enqueue(pcm)
                     } catch (_: Exception) {}
@@ -438,14 +479,33 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
 
             val attachedFile = if (!toolRes.executed && MeeraFileVault.chipVisibleFlow.value) MeeraFileVault.activeFileFlow.value else null
             if (attachedFile != null) {
-                val analysis = MeeraFileVault.analyzeFileWithGemini(appCtx, attachedFile, clean)
+                val wantsExcelFile = (clean.contains("Excel", ignoreCase = true) || clean.contains("xlsx", ignoreCase = true)) &&
+                    (clean.contains("बना", ignoreCase = true) || clean.contains("शीट", ignoreCase = true) || clean.contains("create", ignoreCase = true) || clean.contains("make", ignoreCase = true))
+                if (wantsExcelFile) {
+                    _ui.update { it.copy(ai = "अरे बस एक मिनट, मैं '${attachedFile.name}' से क्लीन Excel बना रही हूँ…", lastToolStatus = "⏳ Excel बन रही है...") }
+                    val excelRes = MeeraFileStudio.createOrEditFile(appCtx, "EXCEL", clean, attachedFile.name)
+                    val spoken = excelRes.spokenReply.ifBlank { "मैंने '${attachedFile.name}' से क्लीन Excel तैयार कर दी है! खोलूँ या WhatsApp कर दूँ?" }
+                    _ui.update { it.copy(ai = spoken, lastToolStatus = "📊 Excel Ready", latencyMs = System.currentTimeMillis() - startAt) }
+                    appendChatLog("model", spoken)
+                    if (speakAloud) {
+                        try {
+                            val pcm = rest.tts(buildSpokenCompanionText(spoken, 260), prefs.voice, preferredCompanionTtsModel(), prefs.persona, prefs.girlfriendMode)
+                            val tempPlayer = player ?: PcmPlayer().also { player = it }
+                            tempPlayer.enqueue(pcm)
+                        } catch (_: Exception) {}
+                    }
+                    return@launch
+                }
+                val companionPrompt = clean + "\n\n(निर्देश: राहुल से एक केयरिंग, नेचुरल हिंदी/हिंग्लिश कंपेनियन की तरह बात करो। शुरुआत में 2-3 आसान वाक्यों में बताओ कि फ़ाइल में क्या है, और नीचे मुख्य पॉइंट्स साफ़ लिखो।)"
+                val analysis = MeeraFileVault.analyzeFileWithGemini(appCtx, attachedFile, companionPrompt)
                 _ui.update { it.copy(ai = analysis, lastToolStatus = "📎 ${attachedFile.name}", latencyMs = System.currentTimeMillis() - startAt) }
                 history.add("user" to "[Attached File: ${attachedFile.name}] $clean")
                 history.add("model" to analysis)
                 appendChatLog("model", analysis)
                 if (speakAloud) {
                     try {
-                        val pcm = rest.tts(analysis.replace(Regex("[*#_`~]"), "").take(600), prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
+                        val spokenSummary = buildSpokenCompanionText(analysis, 340)
+                        val pcm = rest.tts(spokenSummary, prefs.voice, preferredCompanionTtsModel(), prefs.persona, prefs.girlfriendMode)
                         (player ?: PcmPlayer().also { player = it }).enqueue(pcm)
                     } catch (_: Exception) {}
                 }
@@ -474,14 +534,17 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     history.add("model" to reply)
                     appendChatLog("model", reply)
                     if (speakAloud) {
-                        val pcm = rest.tts(reply.replace(Regex("[*#_`~]"), ""), prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
+                        val pcm = rest.tts(buildSpokenCompanionText(reply, 340), prefs.voice, preferredCompanionTtsModel(), prefs.persona, prefs.girlfriendMode)
                         val tempPlayer = player ?: PcmPlayer().also { player = it }
                         tempPlayer.enqueue(pcm)
                     }
                 }
             } catch (e: Exception) {
                 val err = friendly(e)
-                _ui.update { it.copy(ai = err, error = err) }
+                _ui.update { it.copy(ai = err, error = err, lastToolStatus = "⚠️ Error") }
+            }
+            } finally {
+                textQueryBusy.set(false)
             }
         }
     }
