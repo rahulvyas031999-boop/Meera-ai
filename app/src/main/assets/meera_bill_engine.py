@@ -114,12 +114,13 @@ def build_extraction_prompt(rule_name: str, custom_prompt: str, file_name: str, 
         "1. A single PDF may contain 1 to 20+ separate bills/invoices. Extract EVERY SINGLE bill as its own row.\n"
         "2. ZERO HALLUCINATION: NEVER invent fake/dummy data (no 'Party A', no 'Admin', no fake dates, no fake bill numbers). "
         "If this file/chunk has NO matching bill or data, return {\"columns\": [], \"rows\": []}.\n"
-        "3. Keep numeric values as clean numbers (no commas or currency symbols inside numeric fields) so Excel formulas work.\n"
-        "4. Return STRICT JSON ONLY in this exact schema:\n"
+        "3. VERBATIM QUALITY / MATERIAL DESCRIPTION: Copy the exact Material Description / Quality string verbatim from the bill (e.g. '90101 - 101 - RFD FRONT LAFAR' or 'CE BLACK'). NEVER strip leading codes/numbers and NEVER expand abbreviations or guess full forms.\n"
+        "4. Keep numeric values as clean numbers (no commas or currency symbols inside numeric fields) so Excel formulas work.\n"
+        "5. Return STRICT JSON ONLY in this exact schema:\n"
         "{\n"
-        "  \"columns\": [\"Bill No\", \"Bill Date\", \"Prepared By\", \"Party Name\", \"Quality\", \"Rolls\", \"Weight\", \"Rate\", \"Grand Total\"],\n"
+        "  \"columns\": [\"Bill No\", \"Bill Date\", \"Prepared By\", \"Party Name\", \"Quality\", \"Rolls\", \"Qty (M)\", \"Rate\", \"Grand Total\"],\n"
         "  \"rows\": [\n"
-        "    {\"Bill No\": \"8260104115\", \"Bill Date\": \"04.12.2026\", \"Prepared By\": \"...\", \"Party Name\": \"H.R.FABRICS\", \"Quality\": \"...\", \"Rolls\": 10, \"Weight\": 1245.50, \"Rate\": 225, \"Grand Total\": 280237.50}\n"
+        "    {\"Bill No\": \"8260104115\", \"Bill Date\": \"04.12.2026\", \"Prepared By\": \"...\", \"Party Name\": \"H.R.FABRICS\", \"Quality\": \"COTTON FIN - ZIMA SLUB\", \"Rolls\": 10, \"Qty (M)\": 1245.50, \"Rate\": 225, \"Grand Total\": 280237.50}\n"
         "  ]\n"
         "}\n"
         "Match the user's requested columns exactly."
@@ -245,8 +246,23 @@ def write_industrial_excel(out_path: str, columns: list, rows: list, audit_rows:
 
     final_cols = list(columns) + (["Source File"] if "Source File" not in columns else [])
 
+    # Sort rows by Bill No / Invoice No ascending for clean sequential register
+    bill_col = next((c for c in columns if any(k in c.lower() for k in ("bill no", "invoice"))), None)
+    if bill_col and rows:
+        def _bill_sort_key(r):
+            s = str(r.get(bill_col, "")).strip()
+            nums = re.findall(r"\d+", s)
+            return (0, int(nums[-1]), s) if nums else (1, 0, s)
+        rows = sorted(rows, key=_bill_sort_key)
+
+    def _display_col(c_name: str) -> str:
+        low = c_name.strip().lower()
+        if low in ("weight", "weight (0.00)", "quantity", "quantity (m)", "qty", "weight / qty (m)"):
+            return "Qty (M)"
+        return c_name
+
     for c_idx, col in enumerate(final_cols, 1):
-        cell = ws.cell(1, c_idx, col)
+        cell = ws.cell(1, c_idx, _display_col(col))
         cell.fill = header_fill
         cell.font = header_font
         cell.alignment = Alignment(horizontal="center", vertical="center")
@@ -285,9 +301,11 @@ def write_industrial_excel(out_path: str, columns: list, rows: list, audit_rows:
             ws.cell(avg_r, c_idx).border = border
             if c_idx in numeric_col_indices and c_idx > 1:
                 col_let = get_column_letter(c_idx)
-                tc = ws.cell(tot_r, c_idx, f"=SUM({col_let}2:{col_let}{tot_r-1})")
-                tc.font = bold_font
-                tc.number_format = "#,##0.00"
+                is_rate_col = "rate" in final_cols[c_idx - 1].lower()
+                if not is_rate_col:
+                    tc = ws.cell(tot_r, c_idx, f"=SUM({col_let}2:{col_let}{tot_r-1})")
+                    tc.font = bold_font
+                    tc.number_format = "#,##0.00"
                 ac = ws.cell(avg_r, c_idx, f"=AVERAGE({col_let}2:{col_let}{tot_r-1})")
                 ac.font = bold_font
                 ac.number_format = "#,##0.00"
@@ -303,7 +321,7 @@ def write_industrial_excel(out_path: str, columns: list, rows: list, audit_rows:
 
     if party_col and rows:
         ps = wb.create_sheet("Party_Summary")
-        p_headers = ["Party Name", "Bills Count", "Total Rolls", "Total Weight/Qty", "Grand Total"]
+        p_headers = ["Party Name", "Bills Count", "Total Rolls", "Total Qty (M)", "Grand Total"]
         for ci, h in enumerate(p_headers, 1):
             c = ps.cell(1, ci, h)
             c.fill = header_fill
