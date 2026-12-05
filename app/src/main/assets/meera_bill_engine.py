@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 
 try:
@@ -382,22 +383,31 @@ def main():
     master_rows = []
     audit_rows = []
 
-    for idx, fpath in enumerate(files, 1):
+    def _worker(item):
+        idx, fpath = item
         fname = os.path.basename(fpath)
         print(f"[{idx}/{len(files)}] Processing: {fname}", flush=True)
         try:
             cols, rows, st = process_single_file(api_key, rule_name, custom_prompt, fpath)
-            if cols and not master_cols:
-                master_cols = cols
-            elif cols:
-                for c in cols:
-                    if c not in master_cols:
-                        master_cols.append(c)
-            master_rows.extend(rows)
-            audit_rows.append((fname, len(rows), st))
+            return idx, fname, cols, rows, st
         except Exception as e:
-            audit_rows.append((fname, 0, f"ERROR: {str(e)[:80]}"))
             print(f"  -> ERROR on {fname}: {e}", flush=True)
+            return idx, fname, [], [], f"ERROR: {str(e)[:80]}"
+
+    workers = min(3, max(1, len(files)))
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        results = list(ex.map(_worker, list(enumerate(files, 1))))
+
+    results.sort(key=lambda x: x[0])
+    for _, fname, cols, rows, st in results:
+        if cols and not master_cols:
+            master_cols = cols
+        elif cols:
+            for c in cols:
+                if c not in master_cols:
+                    master_cols.append(c)
+        master_rows.extend(rows)
+        audit_rows.append((fname, len(rows), st))
 
     if not master_rows:
         res_obj = {

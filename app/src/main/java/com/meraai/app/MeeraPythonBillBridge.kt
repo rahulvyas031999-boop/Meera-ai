@@ -76,7 +76,7 @@ object MeeraPythonBillBridge {
             jobFile.writeText(jobJson.toString())
 
             val cmd = "python3 '${scriptFile.absolutePath}' '${jobFile.absolutePath}'"
-            val waitMs = (60_000L + mediaFiles.size * 12_000L).coerceAtMost(360_000L)
+            val waitMs = (180_000L + mediaFiles.size * 25_000L).coerceAtMost(900_000L)
             val termuxRes = MeeraTermuxEngine.execute(
                 ctx = ctx,
                 rawCommand = cmd,
@@ -86,7 +86,7 @@ object MeeraPythonBillBridge {
             )
 
             var waited = 0L
-            while (!resFile.exists() && waited < 4_000L) {
+            while (!resFile.exists() && waited < 10_000L) {
                 try { Thread.sleep(400L) } catch (_: Exception) { break }
                 waited += 400L
             }
