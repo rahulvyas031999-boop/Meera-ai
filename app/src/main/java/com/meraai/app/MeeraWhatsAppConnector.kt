@@ -59,7 +59,7 @@ object MeeraWhatsAppConnector {
     private const val RULES_FILE = "rules.json"
     private const val LOGS_FILE = "notif_index.json"
     private const val MAX_LOGS = 500
-    private const val MAX_MEDIA_PER_RUN = 12
+    private const val MAX_MEDIA_PER_RUN = 50
     private const val MAX_PDF_BYTES = 8L * 1024L * 1024L
 
     val rulesFlow = MutableStateFlow<List<WhatsAppRule>>(emptyList())
@@ -401,17 +401,22 @@ object MeeraWhatsAppConnector {
                     val mod = f.lastModified()
                     if (mod !in startMs..endMs) continue
                     val low = f.name.lowercase()
-                    val okExt = if (kind == "PDF") {
-                        low.endsWith(".pdf")
-                    } else {
-                        low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".png") || low.endsWith(".webp")
+                    val resolvedKind = when (kind) {
+                        "PDF" -> if (low.endsWith(".pdf")) "PDF" else ""
+                        "WORD" -> if (low.endsWith(".docx") || low.endsWith(".txt") || low.endsWith(".csv")) "WORD" else ""
+                        "DOC_ANY" -> when {
+                            low.endsWith(".pdf") -> "PDF"
+                            low.endsWith(".docx") || low.endsWith(".txt") || low.endsWith(".csv") -> "WORD"
+                            else -> ""
+                        }
+                        else -> if (low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".png") || low.endsWith(".webp")) "IMAGE" else ""
                     }
-                    if (okExt) {
+                    if (resolvedKind.isNotEmpty()) {
                         found.add(
                             ScannedWaMedia(
                                 path = f.absolutePath,
                                 name = f.name,
-                                kind = kind,
+                                kind = resolvedKind,
                                 lastModified = mod,
                                 sizeBytes = f.length(),
                                 sourceDir = d.name
@@ -422,8 +427,16 @@ object MeeraWhatsAppConnector {
             }
         }
 
-        if (scope == "ALL" || scope == "PDF") collect(docDirs, "PDF")
-        if (scope == "ALL" || scope == "IMAGE") collect(imgDirs, "IMAGE")
+        when (scope) {
+            "ALL" -> {
+                collect(docDirs, "DOC_ANY")
+                collect(imgDirs, "IMAGE")
+            }
+            "PDF" -> collect(docDirs, "PDF")
+            "WORD" -> collect(docDirs, "WORD")
+            "IMAGE" -> collect(imgDirs, "IMAGE")
+            else -> collect(docDirs, "DOC_ANY")
+        }
 
         return found
             .distinctBy { "${it.name}|${it.sizeBytes}" }
@@ -459,7 +472,25 @@ object MeeraWhatsAppConnector {
                 return ToolExecutionResult(true, "run_whatsapp_rule", msg, "EMPTY: $msg")
             }
 
-            val extracted = extractStructuredDataWithGemini(apiKey, rule, matchedLogs, scannedMedia)
+            if (rule.outputFormat.equals("EXCEL", true) && scannedMedia.isNotEmpty() && MeeraPythonBillBridge.canRunTermuxPython(ctx)) {
+                val pyRes = MeeraPythonBillBridge.runBatchExcelJob(ctx, rule, scannedMedia, apiKey)
+                if (pyRes != null) {
+                    val st = if (pyRes.rawDataForAi.contains("VERIFIED_SUCCESS")) {
+                        "Python OK: ${scannedMedia.size} files -> EXCEL"
+                    } else {
+                        pyRes.spokenReply.take(60)
+                    }
+                    updateRuleRunStatus(ctx, rule, st)
+                    return pyRes
+                }
+            }
+
+            val extracted = extractStructuredDataWithGemini(apiKey, rule, matchedLogs, scannedMedia.take(8))
+            if (extracted.length < 40) {
+                val err = "बिलों से सटीक डेटा नहीं निकल पाया (नकली डेटा नहीं बनाया गया)। बेहतर एक्यूरेसी के लिए Termux Permission ऑन रखें।"
+                updateRuleRunStatus(ctx, rule, "Extraction incomplete")
+                return ToolExecutionResult(true, "run_whatsapp_rule", err, "FAILED: Short/empty extraction")
+            }
             if (extracted.isBlank()) {
                 val err = "Gemini से बिल/चैट डेटा एक्सट्रैक्ट नहीं हो पाया, कृपया एक बार फिर कोशिश करें।"
                 updateRuleRunStatus(ctx, rule, "Extraction failed")

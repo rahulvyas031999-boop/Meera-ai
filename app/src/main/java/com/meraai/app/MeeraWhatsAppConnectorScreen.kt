@@ -126,6 +126,7 @@ fun MeeraWhatsAppConnectorOverlay(vm: VoiceViewModel) {
 
     val notifOn = remember(refreshTick) { isNotificationListenerEnabled(ctx) }
     val storageOn = remember(refreshTick) { MeeraWhatsAppConnector.hasAllFilesAccess() }
+    val pyReady = remember(refreshTick) { MeeraPythonBillBridge.canRunTermuxPython(ctx) }
 
     Dialog(
         onDismissRequest = { MeeraWhatsAppConnector.closeConnectorScreen() },
@@ -240,6 +241,37 @@ fun MeeraWhatsAppConnectorOverlay(vm: VoiceViewModel) {
                                     Text(
                                         "Allow Folder Access",
                                         color = p.accentSuccess,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Python Batch Engine (50 files): ${if (pyReady) "READY (Termux)" else "SETUP NEEDED"}",
+                                color = if (pyReady) p.accentSuccess else Color(0xFFF59E0B),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            if (!pyReady) {
+                                Surface(
+                                    color = p.accentPrimary.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.clickable {
+                                        MeeraWhatsAppConnector.closeConnectorScreen()
+                                        MeeraTermuxEngine.openTerminal(ctx)
+                                    }
+                                ) {
+                                    Text(
+                                        "Setup",
+                                        color = p.accentPrimary,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -628,7 +660,7 @@ private fun WhatsAppRuleEditorDialog(
                     Switch(checked = isArchived, onCheckedChange = { isArchived = it })
                 }
 
-                SelectChipRow("Data Scope", listOf("ALL", "PDF", "IMAGE", "TEXT"), dataScope) { dataScope = it }
+                SelectChipRow("Data Scope", listOf("ALL", "PDF", "IMAGE", "WORD", "TEXT"), dataScope) { dataScope = it }
                 SelectChipRow("Time Range", listOf("TODAY", "YESTERDAY", "LAST_7_DAYS", "ALL_RECENT"), timeRange) { timeRange = it }
                 SelectChipRow("Output Format", listOf("EXCEL", "PDF", "WORD", "SUMMARY"), outputFormat) { outputFormat = it }
 
@@ -714,14 +746,14 @@ private fun WhatsAppFilePreviewDialog(
     LaunchedEffect(rule.id, activeRange) {
         scanning = true
         val (files, logsCnt) = withContext(Dispatchers.IO) {
-            val f = MeeraWhatsAppConnector.scanWhatsAppMedia(rule.dataScope, activeRange, 25)
+            val f = MeeraWhatsAppConnector.scanWhatsAppMedia(rule.dataScope, activeRange, 100)
             val l = MeeraWhatsAppConnector.getMatchingLogs(ctx, rule.targetChats, activeRange).size
             f to l
         }
         scannedFiles = files
         matchedLogsCount = logsCnt
         checkedMap.clear()
-        files.take(12).forEach { checkedMap[it.path] = true }
+        files.take(50).forEach { checkedMap[it.path] = true }
         scanning = false
     }
 
@@ -775,7 +807,7 @@ private fun WhatsAppFilePreviewDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Found: ${scannedFiles.size} • Selected: ${selectedList.size} (Max 12)",
+                        "Found: ${scannedFiles.size} • Selected: ${selectedList.size} (Max 50)",
                         color = p.accentSuccess,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
@@ -788,7 +820,7 @@ private fun WhatsAppFilePreviewDialog(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.clickable {
                                 checkedMap.clear()
-                                scannedFiles.take(12).forEach { checkedMap[it.path] = true }
+                                scannedFiles.take(50).forEach { checkedMap[it.path] = true }
                             }
                         )
                         Text(
