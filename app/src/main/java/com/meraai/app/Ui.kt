@@ -2051,6 +2051,7 @@ fun Orb(state: VState, vm: VoiceViewModel, modifier: Modifier = Modifier) {
 @Composable
 private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
     val p = LocalMeeraColors.current
+    val ctx = LocalContext.current
     val activeFile by MeeraFileVault.activeFileFlow.collectAsState()
     val visible by MeeraFileVault.chipVisibleFlow.collectAsState()
     val item = activeFile ?: return
@@ -2109,6 +2110,17 @@ private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
                     Text("⏹ रोकें", color = p.warning, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                 }
             } else {
+                if (item.kind == "EXCEL" || item.kind == "PDF" || item.kind == "WORD") {
+                    Surface(
+                        color = p.accentPrimary.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.clickable {
+                            MeeraFileVault.openInExternalApp(ctx, item)
+                        }
+                    ) {
+                        Text("खोलें", color = p.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
+                    }
+                }
                 if (item.kind != "EXCEL") {
                     Surface(
                         color = p.accentPrimary.copy(alpha = 0.15f),

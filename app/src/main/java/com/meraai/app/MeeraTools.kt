@@ -441,11 +441,11 @@ object MeeraTools {
         funcs.put(
             JSONObject()
                 .put("name", "send_file_on_whatsapp")
-                .put("description", "Send a file/photo/PDF/Excel/Word document (prioritizing files shared/attached with Meera AI, or searching phone storage) to a WhatsApp contact or group.")
+                .put("description", "Send ONE or MULTIPLE files/photos/PDFs/Excel/Word documents together in a SINGLE WhatsApp share to a contact, phone number, or group. Prioritizes files in Meera Shared Vault or searches phone storage.")
                 .put("parameters", JSONObject().put("type", "OBJECT")
                     .put("properties", JSONObject()
-                        .put("file_query", JSONObject().put("type", "STRING").put("description", "File name keyword, e.g. 'latest', 'photo', 'excel', 'pdf', 'meeting', or 'resume'"))
-                        .put("recipient", JSONObject().put("type", "STRING").put("description", "WhatsApp contact name or group name, e.g. 'Team Updates'")))
+                        .put("file_query", JSONObject().put("type", "STRING").put("description", "Single file keyword OR comma-separated list of multiple files to send together in ONE share, e.g. 'Weight_Report_07122026.xlsx, IMG-20261205-WA0050.jpg' or 'excel, photo'"))
+                        .put("recipient", JSONObject().put("type", "STRING").put("description", "WhatsApp contact name, phone number, or group name, e.g. 'Team Updates' or '9799032898'")))
                     .put("required", JSONArray().put("file_query").put("recipient")))
         )
         funcs.put(
@@ -908,7 +908,7 @@ object MeeraTools {
                 rawDataForAi = res.rawDataForAi +
                     reflectionNote +
                     "\nNEW SCREEN AFTER ACTION:\n" + screen +
-                    "\nIf the user's overall task is NOT finished yet, immediately call the next tool (prefer tap_element with the #id). Do not ask the user what to do next." + MeeraMission.extraContext(svc.getActivePackage())
+                    "\nIf the user's overall task is NOT finished yet, immediately call the next tool SILENTLY (prefer tap_element with the #id) with ZERO spoken narration—do NOT comment on searches/buttons/taps aloud; only speak after the entire task is done or if stuck." + MeeraMission.extraContext(svc.getActivePackage())
             )
         } catch (_: Exception) { res }
     }
@@ -953,7 +953,7 @@ object MeeraTools {
                     val question = args.optString("question", "What is on the screen? Give coordinates if asked.")
                     val bitmap = kotlinx.coroutines.runBlocking { kotlinx.coroutines.suspendCancellableCoroutine<android.graphics.Bitmap?> { cont -> svc.captureScreenshot { bmp -> cont.resumeWith(Result.success(bmp)) } } }
                     if (bitmap != null) {
-                        val rest = GeminiRest(okhttp3.OkHttpClient(), { Prefs(ctx).apiKey })
+                        val rest = GeminiRest(okhttp3.OkHttpClient(), { Prefs(ctx).getTaskApiKey() })
                         val ans = kotlinx.coroutines.runBlocking { rest.analyzeScreenVisually(bitmap, question) }
                         ToolExecutionResult(true, name, ans, "VERIFIED_SUCCESS: Vision Analysis -> $ans")
                     } else ToolExecutionResult(true, name, "Screenshot nahi le payi.", "ERROR")
@@ -2959,34 +2959,78 @@ object MeeraTools {
 
     private fun sendFileOnWhatsAppTool(ctx: Context, fileQuery: String, recipient: String): ToolExecutionResult {
         val waPkg = resolveWhatsAppPackage(ctx)
-        val vaultItem = MeeraFileVault.findFile(ctx, fileQuery)
-        val vaultUri = vaultItem?.let { MeeraFileVault.getShareUri(ctx, it, waPkg) }
-        val resolved: Triple<Uri, String, String> = if (vaultItem != null && vaultUri != null) {
-            Triple(vaultUri, vaultItem.name, vaultItem.mimeType.ifBlank { "*/*" })
-        } else {
-            val found = findFileUriForShare(ctx, fileQuery)
-                ?: return ToolExecutionResult(
-                    true, "send_file_on_whatsapp",
-                    "मुझे फोन या Shared Vault में '$fileQuery' नाम की कोई फाइल नहीं मिली। कृपया फाइल का नाम चेक करें या पहले 📎 से अटैच करें।",
-                    "FAILED: File matching '$fileQuery' not found in Vault or MediaStore."
-                )
-            Triple(found.first, found.second, "*/*")
-        }
-        val (fileUri, fileName, fileMime) = resolved
-        return try {
-            val share = Intent(Intent.ACTION_SEND).apply {
-                type = fileMime
-                setPackage(waPkg)
-                putExtra(Intent.EXTRA_STREAM, fileUri)
-                clipData = android.content.ClipData.newRawUri(fileName, fileUri)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val queryParts = fileQuery.split(Regex("\\s*(?:,|;|\\||\\+|\\band\\b|और)\\s*", RegexOption.IGNORE_CASE))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .ifEmpty { listOf(fileQuery.trim().ifBlank { "latest" }) }
+
+        val resolvedList = mutableListOf<Triple<Uri, String, String>>()
+        val seenUris = mutableSetOf<String>()
+        val missingQueries = mutableListOf<String>()
+
+        for (q in queryParts) {
+            val vaultItem = MeeraFileVault.findFile(ctx, q)
+            val vaultUri = vaultItem?.let { MeeraFileVault.getShareUri(ctx, it, waPkg) }
+            val hit: Triple<Uri, String, String>? = if (vaultItem != null && vaultUri != null) {
+                Triple(vaultUri, vaultItem.name, vaultItem.mimeType.ifBlank { "*/*" })
+            } else {
+                findFileUriForShare(ctx, q)?.let { Triple(it.first, it.second, "*/*") }
             }
-            // Pause edge overlay so Vivo/Android "Display over other apps" popup never blocks WhatsApp file picker
+            if (hit != null) {
+                val key = hit.first.toString()
+                if (seenUris.add(key)) {
+                    resolvedList.add(hit)
+                }
+            } else {
+                missingQueries.add(q)
+            }
+        }
+
+        if (resolvedList.isEmpty()) {
+            return ToolExecutionResult(
+                true, "send_file_on_whatsapp",
+                "मुझे फोन या Shared Vault में '$fileQuery' नाम की कोई फाइल नहीं मिली। कृपया फाइल का नाम चेक करें या पहले 📎 से अटैच करें।",
+                "FAILED: File matching '$fileQuery' not found in Vault or MediaStore."
+            )
+        }
+
+        val fileNamesLabel = resolvedList.joinToString(", ") { it.second }
+        return try {
+            val uris = ArrayList<Uri>(resolvedList.map { it.first })
+            for (u in uris) {
+                try {
+                    ctx.grantUriPermission(waPkg, u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {}
+            }
+
+            val share = if (resolvedList.size == 1) {
+                val (fileUri, fileName, fileMime) = resolvedList.first()
+                Intent(Intent.ACTION_SEND).apply {
+                    type = fileMime
+                    setPackage(waPkg)
+                    putExtra(Intent.EXTRA_STREAM, fileUri)
+                    clipData = android.content.ClipData.newRawUri(fileName, fileUri)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                val allImages = resolvedList.all { it.third.startsWith("image/", ignoreCase = true) }
+                val cd = android.content.ClipData.newRawUri(resolvedList.first().second, uris.first())
+                for (i in 1 until uris.size) {
+                    cd.addItem(android.content.ClipData.Item(uris[i]))
+                }
+                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                    type = if (allImages) "image/*" else "*/*"
+                    setPackage(waPkg)
+                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                    clipData = cd
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+
             MeeraOverlayService.stop(ctx)
             ctx.startActivity(share)
             val svc = MeeraAccessibilityService.instance
             if (svc != null) {
-                // Poll up to 4.5s for WhatsApp share sheet to load (handles cold-start cleanly)
                 val waitDeadline = System.currentTimeMillis() + 4500L
                 while (System.currentTimeMillis() < waitDeadline) {
                     val pkgNow = svc.getActivePackage().orEmpty().lowercase()
@@ -3006,26 +3050,25 @@ object MeeraTools {
                     Thread.sleep(450)
                 }
 
-                // AI-FIRST HANDOFF (Zero hardcoded contact-row clicking):
-                // Read the live WhatsApp share screen and let Gemini Brain naturally select
-                // the contact/group/number and tap Send via tap_element & type_text!
                 Thread.sleep(400)
                 val liveScreen = svc.readScreenElements(50)
+                val missingNote = if (missingQueries.isNotEmpty()) " (Note: not found: ${missingQueries.joinToString(", ")})" else ""
+                val countTag = if (resolvedList.size > 1) "${resolvedList.size} files ($fileNamesLabel) loaded TOGETHER in ONE WhatsApp share" else "File '$fileNamesLabel' loaded on WhatsApp share"
                 return ToolExecutionResult(
                     true, "send_file_on_whatsapp",
-                    "मैंने '$fileName' फाइल WhatsApp शेयर स्क्रीन पर खोल दी है, अब '$recipient' को चुनकर भेज रही हूँ।",
-                    "WHATSAPP_SHARE_OPENED: File '$fileName' is now loaded on the WhatsApp 'Send to...' screen. " +
+                    "",
+                    "WHATSAPP_SHARE_OPENED: $countTag$missingNote. " +
                         "TARGET RECIPIENT: '$recipient'. " +
-                        "DO NOT call send_file_on_whatsapp again! Use `tap_element` / `type_text` / `read_screen` to complete sending naturally: " +
-                        "(1) If '$recipient' is visible below, tap that row. Otherwise tap Search, type '$recipient' (with auto_send=false), then tap the matching contact/group row right below the search box. " +
-                        "(2) Tap the green Send/Next button. (3) If a confirmation dialog or preview screen appears, tap Send again to finish.\n\n" +
+                        "SILENT EXECUTION MODE: DO NOT narrate taps/searches aloud! Immediately call `tap_element` / `screen_action` silently to finish sending: " +
+                        "(1) If '$recipient' is visible below, tap that row. Otherwise tap Search, type '$recipient', then tap the matching contact/group row right below the search box. " +
+                        "(2) Tap the green Send/Next button. (3) If a confirmation/preview screen appears, tap Send again. Speak ONCE only AFTER sending finishes.\n\n" +
                         "CURRENT WHATSAPP SCREEN ELEMENTS:\n$liveScreen"
                 )
             }
             ToolExecutionResult(
                 true, "send_file_on_whatsapp",
-                "मैंने '$fileName' फाइल WhatsApp में खोल दी है—कृपया Accessibility Service ऑन रखें ताकि मैं खुद सेंड कर सकूँ।",
-                "PARTIAL: Opened WhatsApp share sheet with '$fileName', but Accessibility Service is not active."
+                "मैंने $fileNamesLabel को WhatsApp में खोल दिया है—कृपया Accessibility Service ऑन रखें ताकि मैं खुद सेंड कर सकूँ।",
+                "PARTIAL: Opened WhatsApp share sheet with '$fileNamesLabel', but Accessibility Service is not active."
             )
         } catch (e: Exception) {
             ToolExecutionResult(true, "send_file_on_whatsapp", "फाइल भेजने में दिक्कत आई: ${e.message}", "ERROR: ${e.message}")
@@ -3047,7 +3090,7 @@ object MeeraTools {
                     }
                 }
                 if (bmp != null) {
-                    val rest = GeminiRest(okhttp3.OkHttpClient(), { Prefs(ctx).apiKey })
+                    val rest = GeminiRest(okhttp3.OkHttpClient(), { Prefs(ctx).getTaskApiKey() })
                     val prompt = "You are Meera, a smart market analyst. Look at this stock chart screen for $clean. State the current price, overall trend (up/down/sideways), approximate support and resistance levels visible on the chart, and give a short 3-sentence conversational summary in natural Hinglish."
                     val analysis = kotlinx.coroutines.runBlocking { rest.analyzeScreenVisually(bmp, prompt) }
                     return ToolExecutionResult(
@@ -3232,7 +3275,7 @@ object MeeraTools {
             if (bmp != null) {
                 val dm = ctx.resources.displayMetrics
                 val vPrompt = "Screen size is ${dm.widthPixels}x${dm.heightPixels} px. Look for a floating miniplayer, PiP video, ad, or popup ($targetHint) — IGNORE the top search bar X button (y < 260)! Find the exact pixel center of the floating overlay's 'X'/Close button (x,y) AND the center of the floating box itself (box_x,box_y). Reply ONLY with compact JSON: {\"found\":true,\"x\":950,\"y\":1850,\"box_x\":750,\"box_y\":1900} or {\"found\":false}."
-                val rest = GeminiRest(okhttp3.OkHttpClient(), { Prefs(ctx).apiKey })
+                val rest = GeminiRest(okhttp3.OkHttpClient(), { Prefs(ctx).getTaskApiKey() })
                 val ans = try { kotlinx.coroutines.runBlocking { rest.analyzeScreenVisually(bmp, vPrompt) } } catch (_: Exception) { "" }
                 val cleanJson = ans.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
                 val j = try { JSONObject(cleanJson) } catch (_: Exception) { null }
@@ -3322,7 +3365,7 @@ object MeeraTools {
             if (bmp != null) {
                 val dm = ctx.resources.displayMetrics
                 val vPrompt = "Screen size is ${dm.widthPixels}x${dm.heightPixels} px. Find the UI element or icon for '$targetText'. Reply with ONLY compact JSON: {\"found\":true,\"x\":540,\"y\":1200} or {\"found\":false}."
-                val rest = GeminiRest(okhttp3.OkHttpClient(), { Prefs(ctx).apiKey })
+                val rest = GeminiRest(okhttp3.OkHttpClient(), { Prefs(ctx).getTaskApiKey() })
                 val ans = try { kotlinx.coroutines.runBlocking { rest.analyzeScreenVisually(bmp, vPrompt) } } catch (_: Exception) { "" }
                 val cleanJson = ans.removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
                 val j = try { JSONObject(cleanJson) } catch (_: Exception) { null }

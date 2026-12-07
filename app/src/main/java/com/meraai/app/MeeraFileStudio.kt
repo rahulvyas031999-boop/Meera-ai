@@ -363,6 +363,62 @@ object MeeraFileStudio {
         return out
     }
 
+    private fun normalizeHeaderForUnwrap(h: String): String {
+        return h.trim().lowercase(Locale.ROOT)
+            .replace(Regex("[\\s_\\-#]*\\d+$"), "")
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+    }
+
+    /** Deterministically unwraps 2-col or 3-col side-by-side repeated tables (e.g. Sr No|Roll No|Weight 1|Sr No 2|Roll No 2|Weight 2 -> 3-col table) */
+    private fun unwrapSideBySideTable(
+        rawRows: List<List<String>>,
+        aiSumCols: Set<Int>,
+        aiDecimalCols: Set<Int>
+    ): Triple<List<List<String>>, Set<Int>, Set<Int>> {
+        if (rawRows.size < 2) return Triple(rawRows, aiSumCols, aiDecimalCols)
+        val maxC = rawRows.maxOfOrNull { it.size } ?: return Triple(rawRows, aiSumCols, aiDecimalCols)
+        val padded = rawRows.map { row ->
+            if (row.size == maxC) row.map { it.trim() } else row.map { it.trim() } + List(maxC - row.size) { "" }
+        }
+        val header = padded.first()
+        val normed = header.map { normalizeHeaderForUnwrap(it) }
+
+        for (k in listOf(2, 3)) {
+            if (maxC >= 2 * k && maxC % k == 0) {
+                val chunkLen = maxC / k
+                if (chunkLen < 2) continue
+                val base = normed.subList(0, chunkLen)
+                if (base.any { it.isBlank() }) continue
+                val allMatch = (1 until k).all { pIdx ->
+                    normed.subList(pIdx * chunkLen, (pIdx + 1) * chunkLen) == base
+                }
+                if (allMatch) {
+                    val cleanHeader = (0 until chunkLen).map { i ->
+                        header[i].replace(Regex("[\\s_\\-#]+1$"), "").trim().ifBlank { header[i] }
+                    }
+                    val bodyRows = padded.drop(1).filterNot { isSummaryRow(it) }
+                    val merged = mutableListOf<List<String>>()
+                    merged.add(cleanHeader)
+                    for (pIdx in 0 until k) {
+                        val c0 = pIdx * chunkLen
+                        val c1 = c0 + chunkLen
+                        for (row in bodyRows) {
+                            val seg = row.subList(c0, c1)
+                            if (seg.any { it.isNotBlank() } && !isSummaryRow(seg)) {
+                                merged.add(seg)
+                            }
+                        }
+                    }
+                    val mappedSum = aiSumCols.map { it % chunkLen }.toSet()
+                    val mappedDec = aiDecimalCols.map { it % chunkLen }.toSet()
+                    return Triple(merged, mappedSum, mappedDec)
+                }
+            }
+        }
+        return Triple(rawRows, aiSumCols, aiDecimalCols)
+    }
+
     private fun auditAndNormalizeTable(
         rawRows: List<List<String>>,
         forExcel: Boolean,
@@ -370,8 +426,9 @@ object MeeraFileStudio {
         aiDecimalCols: Set<Int> = emptySet(),
         includeAverage: Boolean = true
     ): AuditedTable {
-        val maxCols = rawRows.maxOfOrNull { it.size } ?: 1
-        val normalized = rawRows.map { row ->
+        val (unwrappedRows, effSumCols, effDecCols) = unwrapSideBySideTable(rawRows, aiSumCols, aiDecimalCols)
+        val maxCols = unwrappedRows.maxOfOrNull { it.size } ?: 1
+        val normalized = unwrappedRows.map { row ->
             if (row.size == maxCols) row.map { it.trim() }
             else row.map { it.trim() } + List(maxCols - row.size) { "" }
         }.toMutableList()
@@ -395,7 +452,7 @@ object MeeraFileStudio {
         val numericCols = mutableSetOf<Int>()
 
         // Trust AI-declared sum_cols / decimal_cols first (zero brittle hardcoding for bills, salaries, registers)
-        val aiProvidedCols = (aiSumCols + aiDecimalCols).filter { it in 0 until maxCols }.toSet()
+        val aiProvidedCols = (effSumCols + effDecCols).filter { it in 0 until maxCols }.toSet()
         if (aiProvidedCols.isNotEmpty()) {
             numericCols.addAll(aiProvidedCols)
             for (c in 0 until maxCols) {
@@ -471,9 +528,9 @@ object MeeraFileStudio {
         } else normalized
 
         val auditSummary = "Rows=${dataRows.size}, Cols=$maxCols, NumCols=${numericCols.size}, Summary=${if (hasSummary || addedAutoSummary) "Verified" else "N/A"}"
-        val decCols = if (aiDecimalCols.isNotEmpty()) {
-            aiDecimalCols.filter { it in 0 until maxCols }.toSet()
-        } else if (aiSumCols.isNotEmpty()) {
+        val decCols = if (effDecCols.isNotEmpty()) {
+            effDecCols.filter { it in 0 until maxCols }.toSet()
+        } else if (effSumCols.isNotEmpty()) {
             numericCols.filter { c ->
                 dataRows.any { row -> row.getOrElse(c) { "" }.contains(".") }
             }.toSet()
