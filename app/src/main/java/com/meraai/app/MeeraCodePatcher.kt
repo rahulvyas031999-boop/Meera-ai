@@ -653,7 +653,7 @@ object MeeraCodePatcher {
         ensurePrefsLoaded(ctx)
         val cleanInst = instruction.trim()
         if (cleanInst.isBlank()) return
-        val apiKey = Prefs(ctx).apiKey
+        val apiKey = Prefs(ctx).getTaskApiKey()
         if (apiKey.isBlank()) {
             Toast.makeText(ctx, "पहले साइड मेन्यू से Gemini API Key डालें", Toast.LENGTH_LONG).show()
             return
@@ -816,7 +816,7 @@ RULES:
 
     fun startHydrogenBackgroundWaiter(ctx: Context) {
         val job = state.value.pendingHydrogenJob ?: return
-        val apiKey = Prefs(ctx).apiKey
+        val apiKey = Prefs(ctx).getTaskApiKey()
         if (apiKey.isBlank()) return
 
         cancelWaitFlag.set(false)

@@ -2102,10 +2102,11 @@ private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
             val bannerBusy = uiBanner.ai == "सोच रही हूँ…" || uiBanner.lastToolStatus?.startsWith("⏳") == true
             if (bannerBusy) {
                 Surface(
-                    color = p.warning.copy(alpha = 0.18f),
-                    shape = RoundedCornerShape(10.dp)
+                    color = p.warning.copy(alpha = 0.22f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.clickable { vm.cancelTextQuery() }
                 ) {
-                    Text("⏳ जारी...", color = p.warning, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                    Text("⏹ रोकें", color = p.warning, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                 }
             } else {
                 if (item.kind != "EXCEL") {

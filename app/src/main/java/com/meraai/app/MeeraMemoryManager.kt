@@ -304,7 +304,7 @@ object MeeraMemoryManager {
             }
             val rowId = database.insertWithOnConflict("long_term_memories", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             if (fetchEmbeddingAsync && rowId > 0) {
-                val apiKey = Prefs(ctx).apiKey
+                val apiKey = Prefs(ctx).getTaskApiKey()
                 if (apiKey.isNotBlank()) {
                     Thread {
                         val vec = fetchGeminiEmbedding(apiKey, clean)
@@ -406,7 +406,7 @@ object MeeraMemoryManager {
         if (all.size <= topK) return all.map { it.content }
 
         val qTokens = tokenize(query)
-        val apiKey = Prefs(ctx).apiKey
+        val apiKey = Prefs(ctx).getTaskApiKey()
         val hasAnyEmbeddings = all.any { it.embedding != null }
         val queryVec = if (hasAnyEmbeddings && apiKey.isNotBlank() && query.trim().length >= 3) {
             fetchGeminiEmbedding(apiKey, query)

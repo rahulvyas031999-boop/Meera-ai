@@ -36,7 +36,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         .retryOnConnectionFailure(true)
         .build()
     private val wsHttp = http.newBuilder().readTimeout(0, TimeUnit.SECONDS).pingInterval(20, TimeUnit.SECONDS).build()
-    private val rest = GeminiRest(http) { prefs.apiKey }
+    private val rest = GeminiRest(http) { prefs.getTaskApiKey() }
     private val am = appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
     private val _ui = MutableStateFlow(
@@ -63,8 +63,19 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
 
     private val requestInFlight = AtomicBoolean(false)
     private val textQueryBusy = AtomicBoolean(false)
+    @Volatile private var textQueryJob: kotlinx.coroutines.Job? = null
     @Volatile private var lastTextQueryStr = ""
     @Volatile private var lastTextQueryAt = 0L
+
+    private fun isLiveAudioActive(): Boolean = active && prefs.mode == Mode.LIVE
+
+    fun cancelTextQuery() {
+        textQueryJob?.cancel()
+        textQueryJob = null
+        textQueryBusy.set(false)
+        player?.flush()
+        _ui.update { it.copy(ai = "ठीक है, मैंने वो काम रोक दिया है।", lastToolStatus = "🛑 टास्क रोका गया") }
+    }
 
     private var mic: MicRecorder? = null
     @Volatile private var player: PcmPlayer? = null
@@ -172,7 +183,23 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         }
         val basePrompt = SystemPrompt.build(prefs.persona, prefs.girlfriendMode, retrieved, appCtx, prefs)
         val companionAndGraph = MeeraMemoryManager.buildCompanionAndGraphPromptBlock(appCtx, queryHint)
-        return basePrompt + companionAndGraph
+        val syncBlock = buildString {
+            append("\n\n[LIVE SYSTEM & RECENT ACTIVITY SYNC — YOU KNOW EVERYTHING THAT HAPPENED EVEN WHEN MIC WAS OFF]:\n")
+            val activeFile = MeeraFileVault.activeFileFlow.value
+            append("• Active File on Dashboard: ")
+            append(if (activeFile != null && MeeraFileVault.chipVisibleFlow.value) "${activeFile.name} (${activeFile.kind})" else "None")
+            append("\n• Background Tasks: ")
+            append(MeeraBackgroundMonitor.getCompactStatusForLive())
+            val recentChats = _ui.value.chatMessages.takeLast(4)
+            if (recentChats.isNotEmpty()) {
+                append("\n• Recent Chat / Offline Actions:\n")
+                recentChats.forEach { m ->
+                    val who = if (m.role == "user") "Rahul" else "Meera"
+                    append("  - [$who ${m.time}]: ${m.text.replace('\n', ' ').take(140)}\n")
+                }
+            }
+        }
+        return basePrompt + companionAndGraph + syncBlock
     }
 
     private val sleepRequested = AtomicBoolean(false)
@@ -282,7 +309,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 curLive.updateSessionConfig(prefs.liveModel, prefs.voice, sysPrompt, prefs.silenceMs)
             } else {
                 live = GeminiLive(wsHttp, liveEvents).also {
-                    it.connect(prefs.apiKey, prefs.liveModel, prefs.voice, sysPrompt, prefs.silenceMs)
+                    it.connect(prefs.getVoiceApiKey(), prefs.liveModel, prefs.voice, sysPrompt, prefs.silenceMs)
                     MeeraLiveBridge.liveSession = it
                 }
             }
@@ -293,11 +320,11 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             setState(VState.LISTENING)
         }
 
-        if (!announceText.isNullOrBlank()) {
+        if (!announceText.isNullOrBlank() && prefs.mode != Mode.LIVE) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
                     val pcm = rest.tts(announceText, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
-                    if (active) {
+                    if (active && !isLiveAudioActive()) {
                         setState(VState.ASSISTANT_SPEAKING)
                         player?.enqueue(pcm)
                     }
@@ -430,6 +457,29 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         return if (m.isBlank() || m == "gemini-3.8-flash-lite-tts") "gemini-3.8-flash-tts" else m
     }
 
+    /** Single-Voice Guard: Live मोड चालू हो तो REST TTS कभी नहीं बजेगा, बल्कि Live को सिंक करेगा */
+    private suspend fun speakChatReplySafely(rawText: String, maxChars: Int, userQuery: String, speakAloud: Boolean) {
+        val spoken = buildSpokenCompanionText(rawText, maxChars)
+        if (spoken.isBlank()) return
+        if (isLiveAudioActive()) {
+            if (live?.ready == true && st != VState.USER_SPEAKING) {
+                live?.sendClientText(
+                    "[SYNCED RESULT FROM DASHBOARD TAP: Rahul tapped '$userQuery'. Result: $spoken. Inform Rahul naturally in 1 short sentence if relevant.]",
+                    turnComplete = speakAloud
+                )
+            }
+            return
+        }
+        if (!speakAloud) return
+        try {
+            val pcm = rest.tts(spoken, prefs.voice, preferredCompanionTtsModel(), prefs.persona, prefs.girlfriendMode)
+            if (!isLiveAudioActive()) {
+                val tempPlayer = player ?: PcmPlayer().also { player = it }
+                tempPlayer.enqueue(pcm)
+            }
+        } catch (_: Exception) {}
+    }
+
     /** टेक्स्ट चैट या Quick Action बटन से सीधे कमांड/मैसेज भेजना */
     fun sendTextQuery(query: String, speakAloud: Boolean = false) {
         val clean = query.trim()
@@ -449,8 +499,8 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         }
         lastTextQueryStr = clean
         lastTextQueryAt = nowMs
-        player?.flush()
-        viewModelScope.launch(Dispatchers.IO) {
+        if (!isLiveAudioActive()) player?.flush()
+        textQueryJob = viewModelScope.launch(Dispatchers.IO) {
             try {
             val startAt = System.currentTimeMillis()
             _ui.update { it.copy(user = clean, ai = "सोच रही हूँ…", lastToolStatus = "⏳ Meera काम कर रही है...", error = null) }
@@ -467,12 +517,8 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     )
                 }
                 appendChatLog("model", toolRes.spokenReply)
-                if (speakAloud && toolRes.toolName != "switch_system_config") {
-                    try {
-                        val pcm = rest.tts(buildSpokenCompanionText(toolRes.spokenReply, 280), prefs.voice, preferredCompanionTtsModel(), prefs.persona, prefs.girlfriendMode)
-                        val tempPlayer = player ?: PcmPlayer().also { player = it }
-                        tempPlayer.enqueue(pcm)
-                    } catch (_: Exception) {}
+                if (toolRes.toolName != "switch_system_config") {
+                    speakChatReplySafely(toolRes.spokenReply, 280, clean, speakAloud)
                 }
                 return@launch
             }
@@ -487,13 +533,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     val spoken = excelRes.spokenReply.ifBlank { "मैंने '${attachedFile.name}' से क्लीन Excel तैयार कर दी है! खोलूँ या WhatsApp कर दूँ?" }
                     _ui.update { it.copy(ai = spoken, lastToolStatus = "📊 Excel Ready", latencyMs = System.currentTimeMillis() - startAt) }
                     appendChatLog("model", spoken)
-                    if (speakAloud) {
-                        try {
-                            val pcm = rest.tts(buildSpokenCompanionText(spoken, 260), prefs.voice, preferredCompanionTtsModel(), prefs.persona, prefs.girlfriendMode)
-                            val tempPlayer = player ?: PcmPlayer().also { player = it }
-                            tempPlayer.enqueue(pcm)
-                        } catch (_: Exception) {}
-                    }
+                    speakChatReplySafely(spoken, 260, clean, speakAloud)
                     return@launch
                 }
                 val companionPrompt = clean + "\n\n(निर्देश: राहुल से एक केयरिंग, नेचुरल हिंदी/हिंग्लिश कंपेनियन की तरह बात करो। शुरुआत में 2-3 आसान वाक्यों में बताओ कि फ़ाइल में क्या है, और नीचे मुख्य पॉइंट्स साफ़ लिखो।)"
@@ -502,13 +542,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 history.add("user" to "[Attached File: ${attachedFile.name}] $clean")
                 history.add("model" to analysis)
                 appendChatLog("model", analysis)
-                if (speakAloud) {
-                    try {
-                        val spokenSummary = buildSpokenCompanionText(analysis, 340)
-                        val pcm = rest.tts(spokenSummary, prefs.voice, preferredCompanionTtsModel(), prefs.persona, prefs.girlfriendMode)
-                        (player ?: PcmPlayer().also { player = it }).enqueue(pcm)
-                    } catch (_: Exception) {}
-                }
+                speakChatReplySafely(analysis, 340, clean, speakAloud)
                 return@launch
             }
 
@@ -533,11 +567,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 if (reply.isNotBlank()) {
                     history.add("model" to reply)
                     appendChatLog("model", reply)
-                    if (speakAloud) {
-                        val pcm = rest.tts(buildSpokenCompanionText(reply, 340), prefs.voice, preferredCompanionTtsModel(), prefs.persona, prefs.girlfriendMode)
-                        val tempPlayer = player ?: PcmPlayer().also { player = it }
-                        tempPlayer.enqueue(pcm)
-                    }
+                    speakChatReplySafely(reply, 340, clean, speakAloud)
                 }
             } catch (e: Exception) {
                 val err = friendly(e)
@@ -747,8 +777,12 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                                 _ui.update { it.copy(ai = info, lastToolStatus = "🤖 Auto-Replied $sender") }
                                 appendChatLog("model", info)
                                 if (st == VState.LISTENING && player?.busy != true) {
-                                    val pcm = rest.tts(info, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
-                                    player?.enqueue(pcm)
+                                    if (isLiveAudioActive() && live?.ready == true) {
+                                        live?.sendClientText("[WHATSAPP AUTO-REPLY FYI: $info]", turnComplete = false)
+                                    } else if (!isLiveAudioActive()) {
+                                        val pcm = rest.tts(info, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
+                                        player?.enqueue(pcm)
+                                    }
                                 }
                             }
                         } catch (_: Exception) {}
@@ -758,9 +792,13 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                             val alertLine = "सुनो, WhatsApp पर $sender का मैसेज आया है: ${msgText.take(80)}। क्या मैं तुम्हारी तरफ से रिप्लाई कर दूँ?"
                             _ui.update { it.copy(ai = alertLine, lastToolStatus = "🔔 WhatsApp: $sender") }
                             appendChatLog("model", alertLine)
-                            val pcm = rest.tts(alertLine, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
-                            setState(VState.ASSISTANT_SPEAKING)
-                            player?.enqueue(pcm)
+                            if (isLiveAudioActive() && live?.ready == true) {
+                                live?.sendClientText("[INCOMING WHATSAPP ALERT: $alertLine. Tell Rahul calmly in 1 short sentence.]", turnComplete = true)
+                            } else if (!isLiveAudioActive()) {
+                                val pcm = rest.tts(alertLine, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
+                                setState(VState.ASSISTANT_SPEAKING)
+                                player?.enqueue(pcm)
+                            }
                         } catch (_: Exception) {}
                     }
                 }
@@ -777,7 +815,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             ensureMicStarted()
             if (prefs.mode == Mode.LIVE) {
                 live = GeminiLive(wsHttp, liveEvents).also {
-                    it.connect(prefs.apiKey, prefs.liveModel, prefs.voice, sysPrompt, prefs.silenceMs)
+                    it.connect(prefs.getVoiceApiKey(), prefs.liveModel, prefs.voice, sysPrompt, prefs.silenceMs)
                     MeeraLiveBridge.liveSession = it
                 }
             } else {

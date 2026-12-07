@@ -173,6 +173,24 @@ object MeeraBackgroundMonitor {
         }
         return "अभी बैकग्राउंड में कोई काम नहीं चल रहा है, सिस्टम 100 प्रतिशत तैयार है।"
     }
+
+    fun getCompactStatusForLive(): String {
+        val list = tasks.value
+        if (list.isEmpty()) return "No running or recent background tasks."
+        val running = list.filter { it.status == "RUNNING" }
+        val recent = list.filter { it.status != "RUNNING" }.take(3)
+        val sb = StringBuilder()
+        if (running.isNotEmpty()) {
+            sb.append("RUNNING NOW: ")
+            sb.append(running.joinToString("; ") { "${it.title} (${it.percent}% - ${it.currentStep.take(50)})" })
+            sb.append("\n")
+        }
+        if (recent.isNotEmpty()) {
+            sb.append("RECENT COMPLETED/FAILED: ")
+            sb.append(recent.joinToString("; ") { "[${it.status}] ${it.title}: ${it.currentStep.take(50)}" })
+        }
+        return sb.toString().trim().ifBlank { "No pending background tasks." }
+    }
 }
 
 @Composable
