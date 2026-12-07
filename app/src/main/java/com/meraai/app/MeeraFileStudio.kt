@@ -109,7 +109,7 @@ object MeeraFileStudio {
         )
 
         return try {
-            val planResult = requestStructuredFilePlan(apiKey, fmt, instruction, sourceItem, prefTaskModel, taskId)
+            val planResult = requestStructuredFilePlan(ctx, apiKey, fmt, instruction, sourceItem, prefTaskModel, taskId)
             val aiJson = planResult?.first
                 ?: run {
                     MeeraBackgroundMonitor.completeTask(taskId, false, "AI से स्ट्रक्चर्ड डेटा नहीं मिला")
