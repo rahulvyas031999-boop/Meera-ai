@@ -773,7 +773,7 @@ object MeeraFileStudio {
 
         val apiHost = "generativelanguage." + "googleapis.com"
         val defaultQueue = if (sourceItem != null && (sourceItem.kind == "IMAGE" || sourceItem.kind == "PDF")) {
-            listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3-flash-preview", "gemini-flash-lite-latest")
+            listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-flash-lite-latest")
         } else {
             listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.7-flash", "gemini-flash-lite-latest")
         }

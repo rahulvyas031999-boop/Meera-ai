@@ -1381,7 +1381,7 @@ object MeeraTools {
                 ToolExecutionResult(
                     true, name,
                     "ठीक है राहुल, मैंने आपकी $fmt फ़ाइल बैकग्राउंड में बनानी शुरू कर दी है। तैयार होते ही मैं आपको बता दूँगी—तब तक आप आराम से बात कर सकते हैं!",
-                    "VERIFIED_SUCCESS: Dispatched $fmt file generation to background worker (Live voice stays unblocked). Tell Rahul in 1 short sentence that it has started and you will notify him as soon as it is ready."
+                    "VERIFIED_SUCCESS: Dispatched $fmt file generation to background worker. If you ALREADY told Rahul you are starting it, DO NOT repeat—stay silent; otherwise confirm in 1 very short sentence."
                 )
             }
             "open_file_vault" -> {
@@ -1464,7 +1464,7 @@ object MeeraTools {
                 MeeraProposalState.setProposal(ctx, g, pf, q, fid)
                 ToolExecutionResult(
                     true, name, "",
-                    "VERIFIED_SUCCESS: Pending proposal saved. Now present your brief Maya-style pitch and clarifying question warmly to Rahul."
+                    "VERIFIED_SUCCESS: Pending proposal saved. If you ALREADY spoke your pitch or asked Rahul your question before calling this tool, DO NOT repeat it—stay silent and wait for Rahul. Only speak if you have not asked him yet."
                 )
             }
             "clear_pending_proposal" -> {

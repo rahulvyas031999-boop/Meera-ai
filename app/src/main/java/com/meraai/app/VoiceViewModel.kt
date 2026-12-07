@@ -160,7 +160,6 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         }
         MeeraBackgroundMonitor.onTaskCompleted = { rec ->
             val announceCategories = setOf(
-                "AI File Studio",
                 "WhatsApp Connector",
                 "Hydrogen Coding Engine",
                 "Custom Sub-Agent",
@@ -1125,8 +1124,18 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                             MeeraDebugLog.log("LIVE_TOOL", "$name args=$args -> ${it.rawDataForAi.take(100)}")
                         }
                         _ui.update { it.copy(lastToolStatus = "⚡ $name") }
-                        val payload = res.rawDataForAi.ifBlank { res.spokenReply } +
-                            "\n[SPEAK_ONCE: Reply calmly in ONE short sentence only; never repeat.]"
+                        val alreadySpoke = aiBuf.length > 18
+                        val isSilentBookkeeping = name in setOf(
+                            "save_pending_proposal", "clear_pending_proposal",
+                            "save_context_graph_relation", "set_mission_plan",
+                            "mark_step_done", "create_or_edit_file"
+                        )
+                        val suffix = if (alreadySpoke && isSilentBookkeeping) {
+                            "\n[SILENT_ACK: You ALREADY spoke your reply before calling `$name`. Do NOT speak again or repeat your previous sentence—wait silently for Rahul.]"
+                        } else {
+                            "\n[SPEAK_ONCE: Reply calmly in ONE short sentence only; never repeat anything you already said.]"
+                        }
+                        val payload = res.rawDataForAi.ifBlank { res.spokenReply } + suffix
                         batchedResponses.add(Triple(id, name, payload))
                     }
                     val nowDone = System.currentTimeMillis()
@@ -1148,8 +1157,18 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         MeeraDebugLog.log("LIVE_TOOL", "$name args=$args -> ${it.rawDataForAi.take(100)}")
                     }
                     _ui.update { it.copy(lastToolStatus = "⚡ $name") }
-                    val payload = res.rawDataForAi.ifBlank { res.spokenReply } +
+                    val alreadySpoke = aiBuf.length > 18
+                    val isSilentBookkeeping = name in setOf(
+                        "save_pending_proposal", "clear_pending_proposal",
+                        "save_context_graph_relation", "set_mission_plan",
+                        "mark_step_done", "create_or_edit_file"
+                    )
+                    val suffix = if (alreadySpoke && isSilentBookkeeping) {
+                        "\n[SILENT_ACK: You ALREADY spoke before calling `$name`. Do NOT repeat—wait silently for Rahul.]"
+                    } else {
                         "\n[SPEAK_ONCE: Confirm briefly in ONE short sentence only; do not repeat.]"
+                    }
+                    val payload = res.rawDataForAi.ifBlank { res.spokenReply } + suffix
                     val nowDone = System.currentTimeMillis()
                     toolResponseGraceUntil = nowDone + 1800L
                     toolConfirmProtectUntil = nowDone + 6500L
