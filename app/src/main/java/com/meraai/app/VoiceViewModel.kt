@@ -158,6 +158,54 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 }
             }
         }
+        MeeraBackgroundMonitor.onTaskCompleted = { rec ->
+            val announceCategories = setOf(
+                "AI File Studio",
+                "WhatsApp Connector",
+                "Hydrogen Coding Engine",
+                "Custom Sub-Agent",
+                "Hydrogen Direct",
+                "Live Info Panel",
+                "Hydrogen Auto-Queue"
+            )
+            if (rec.category in announceCategories && active) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val ok = rec.status == "COMPLETED"
+                    if (prefs.mode == Mode.LIVE && live?.ready == true) {
+                        // Turn-aware wait: if Rahul or Meera is mid-sentence, wait calmly up to 18s (zero interruption)
+                        var waited = 0
+                        while (active && waited < 18000 && (
+                                st == VState.USER_SPEAKING ||
+                                st == VState.ASSISTANT_SPEAKING ||
+                                player?.busy == true ||
+                                activeToolsInFlight.get() > 0
+                            )
+                        ) {
+                            kotlinx.coroutines.delay(300)
+                            waited += 300
+                        }
+                        if (active && live?.ready == true && st != VState.USER_SPEAKING) {
+                            val promptMsg = if (ok) {
+                                "[BACKGROUND TASK FINISHED: '${rec.title}' (${rec.category}) completed successfully -> ${rec.currentStep}. Tell Rahul warmly and naturally in 1 short sentence that his file/task is ready.]"
+                            } else {
+                                "[BACKGROUND TASK FAILED: '${rec.title}' (${rec.category}) stopped -> ${rec.currentStep}. Inform Rahul calmly in 1 short sentence.]"
+                            }
+                            live?.sendClientText(promptMsg, turnComplete = true)
+                        }
+                    } else if (prefs.mode == Mode.MODULAR && st == VState.LISTENING && player?.busy != true && !turnOpen()) {
+                        try {
+                            val line = if (ok) "राहुल, आपका काम '${rec.title}' पूरा हो गया है — ${rec.currentStep}।"
+                            else "राहुल, '${rec.title}' में दिक्कत आई: ${rec.currentStep}।"
+                            val pcm = rest.tts(buildSpokenCompanionText(line, 220), prefs.voice, preferredCompanionTtsModel(), prefs.persona, prefs.girlfriendMode)
+                            if (active && !isLiveAudioActive()) {
+                                setState(VState.ASSISTANT_SPEAKING)
+                                player?.enqueue(pcm)
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val savedChats = MeeraMemoryManager.loadRecentChats(appCtx, limit = 200)
             if (savedChats.isNotEmpty()) {

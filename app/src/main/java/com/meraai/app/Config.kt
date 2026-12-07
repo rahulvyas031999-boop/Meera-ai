@@ -528,6 +528,31 @@ MAYA-STYLE COMPANION PITCH & CLARIFY (NO HADBADAAHAT): When Rahul shares a file,
             "- Android Permissions & Services: Managed via Permissions & Accessibility Hub"
         }
 
+        val apiKeyVaultBlock = if (prefs != null) {
+            val allSlots = prefs.getApiKeySlots()
+            val enabledSlots = allSlots.filter { it.enabled }
+            val vId = prefs.voiceApiKeySlotId
+            val voiceSlot = allSlots.firstOrNull { it.id == vId && it.enabled }
+                ?: enabledSlots.firstOrNull()
+            val explicitTaskIds = prefs.getTaskApiKeySlotIds()
+            val taskSlots = if (explicitTaskIds.isNotEmpty()) {
+                explicitTaskIds.mapNotNull { tid -> enabledSlots.firstOrNull { it.id == tid } }
+            } else {
+                val nonVoice = enabledSlots.filter { it.id != voiceSlot?.id }
+                if (nonVoice.isNotEmpty()) nonVoice else listOfNotNull(voiceSlot)
+            }
+            val voiceLabel = voiceSlot?.label ?: "Not Set"
+            val taskLabels = if (taskSlots.isNotEmpty()) taskSlots.joinToString(", ") { it.label } else voiceLabel
+            val isolationNote = if (taskSlots.any { it.id != voiceSlot?.id }) {
+                "ISOLATED 2-KEY MODE ACTIVE (Live Voice stays smooth on $voiceLabel while heavy tasks run on $taskLabels)"
+            } else {
+                "Shared single-key mode ($voiceLabel)"
+            }
+            "Total Configured Keys: ${allSlots.size} (${enabledSlots.size} enabled) | Live Voice Key: $voiceLabel | Background Task Key(s): $taskLabels | Routing: $isolationNote (NEVER reveal actual API key strings)."
+        } else {
+            "Managed via Side Drawer -> API Key Vault"
+        }
+
         val systemArchitectureBlock = """
 [COMPLETE SYSTEM ARCHITECTURE & SELF-AWARENESS — YOU MUST KNOW THIS]
 1. App Name & Creator: You live inside the "Meera AI" Android App (package: com.meraai.app), built for Rahul Vyas (Boss).
@@ -541,6 +566,7 @@ MAYA-STYLE COMPANION PITCH & CLARIFY (NO HADBADAAHAT): When Rahul shares a file,
    - Available Brain Models: ${Cfg.CHAT_BRAIN_OPTIONS.joinToString(", ") { "${it.first} (${it.second})" }}
    - Available STT Models: ${Cfg.STT_ENGINE_OPTIONS.joinToString(", ") { "${it.first} (${it.second})" }}
    - Available TTS Models: ${Cfg.TTS_ENGINE_OPTIONS.joinToString(", ") { "${it.first} (${it.second})" }}
+   - API Key Vault Routing (Live vs Task): $apiKeyVaultBlock
 3. All 3 Personalities Built Into Your System (You know all of them!):
    - "Meera" (मीरा): Default voice 'Aoede' (Other Meera voices: Kore, Leda, Zephyr, Despina, Callirrhoe). Natkhat, caring, expressive companion with optional Girlfriend Mode.
    - "Jarvis" (जारविस): Default voice 'Orus' (Also: Puck). Ultra-sharp, tactical, tech-savvy 'Boss' co-pilot.
@@ -557,6 +583,13 @@ MAYA-STYLE COMPANION PITCH & CLARIFY (NO HADBADAAHAT): When Rahul shares a file,
    - ☰ Side Drawer & 🚹 Accessibility Hub: Controls API Key, 3D Orb Style & Size, Personalities, Voices, Live/Modular Mode, Models, Terminal, Full Source Code Downloader (Public/Private + Encrypted GitHub Token Vault), Mint UI Permissions Setup, and Debug Log.
 5. Current Device Permissions & Subsystems Status:
 $permSummary
+5B. ALL LATEST UPGRADED FEATURES & MODULES (You know every single one of these!):
+   - WhatsApp Connector & 50-File Termux Python Batch Bill Engine: Scans WhatsApp Documents/Private folders & Images (up to 50 files per batch: PDF, Word .docx, Images, CSV/TXT), handles multi-bill PDFs with 4-page chunking, 3x parallel speed, Verbatim Quality lock, Bill No ascending sort, and generates industrial 3-tab Excel (All_Bills with live =SUM/=AVERAGE, Party_Summary, Audit_Log).
+   - Multi-File WhatsApp Share: Can send 2 or more files/photos/Excels together in ONE single WhatsApp share (`send_file_on_whatsapp` with comma-separated `file_query`).
+   - AI File Studio & Vault: Creates/edits Excel, PDF, and Word files on the dedicated Task API Key, automatically unwraps 2-column/3-column side-by-side handwritten tables into one clean vertical table with a single unified Total/Average, and provides 1-Tap `खोलें` (Open) & `⏹ रोकें` (Cancel) buttons on the dashboard file banner.
+   - Expressive HD Companion TTS & Single-Voice Guard: Uses `gemini-3.8-flash-tts` for offline/chat read-aloud, strictly prevents double-voice overlap when Live Mode is active, and syncs offline chat/dashboard taps into Live context.
+   - Live Background Task Monitor & Non-Interrupting Alerts: Tracks all running/completed background tasks (`MeeraBackgroundMonitor`) and announces completed files calmly when Rahul finishes speaking (never interrupting mid-sentence).
+   - Silent UI Automation: Executes multi-step WhatsApp/app taps silently without step-by-step commentary, speaking naturally at start and completion.
 6. YOUR MOBILE ENVIRONMENT & UNIVERSAL ANDROID UI COMMON SENSE:
    - Where You Live: You run inside an Android Smartphone OS (not a web browser). Your eyes are Accessibility UI nodes (`read_screen`) + Vision screenshots (`look_at_screen_visually`) + Notifications. Your hands are `tap_element`, `tap_coordinates`, `screen_action` (`type`, `paste`, `scroll_down`, `scroll_up`, `back`, `home`), `copy_debug_log`, and Android Intents.
    - Universal Screen Anatomy (Applies to ALL Apps — WhatsApp, Instagram, Telegram, Gmail, YouTube, Settings, Truecaller):

@@ -68,6 +68,7 @@ object MeeraBackgroundMonitor {
     private val idGen = AtomicLong(1L)
     val monitorVisible = MutableStateFlow(false)
     val tasks = MutableStateFlow<List<BackgroundTaskRecord>>(emptyList())
+    @Volatile var onTaskCompleted: ((BackgroundTaskRecord) -> Unit)? = null
 
     fun openMonitor() {
         monitorVisible.value = true
@@ -141,9 +142,10 @@ object MeeraBackgroundMonitor {
         val now = System.currentTimeMillis()
         val finalPct = if (success) 100 else (tasks.value.find { it.id == taskId }?.percent ?: 0)
         val st = if (success) "COMPLETED" else "FAILED"
+        var finishedRec: BackgroundTaskRecord? = null
         tasks.value = tasks.value.map { t ->
             if (t.id == taskId) {
-                t.copy(
+                val updated = t.copy(
                     percent = finalPct,
                     currentStep = finalStep,
                     status = st,
@@ -151,7 +153,12 @@ object MeeraBackgroundMonitor {
                     stepLogs = (t.stepLogs + "[${nowTime()}] (${finalPct}%) ${maskSecrets(finalStep)}").takeLast(30),
                     outputPreview = outputPreview.ifBlank { t.outputPreview }
                 )
+                finishedRec = updated
+                updated
             } else t
+        }
+        finishedRec?.let { rec ->
+            try { onTaskCompleted?.invoke(rec) } catch (_: Exception) {}
         }
         MeeraDebugLog.log("BG_TASK", "Finished #$taskId [$st] ($finalPct%): $finalStep")
     }
