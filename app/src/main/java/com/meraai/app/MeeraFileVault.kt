@@ -695,10 +695,14 @@ object MeeraFileVault {
         if (list.isEmpty()) return ""
         val active = activeFileFlow.value ?: list.first()
         val sb = StringBuilder("\n[SHARED FILE VAULT — FILES USER SHARED WITH YOU]:\n")
-        sb.append("- ACTIVE FILE: '${active.name}' [${active.kind}] (${active.timeLabel})\n")
+        val actFp = if (active.kind == "EXCEL" && active.extractedPreview.isNotBlank()) " -> ${active.extractedPreview.take(160)}" else ""
+        sb.append("- ACTIVE FILE: '${active.name}' [${active.kind}] (${active.timeLabel})$actFp\n")
         if (list.size > 1) {
             sb.append("- RECENT FILES:\n")
-            list.drop(1).take(4).forEach { f -> sb.append("  * '${f.name}' [${f.kind}] (${f.timeLabel})\n") }
+            list.drop(1).take(5).forEach { f ->
+                val fp = if (f.kind == "EXCEL" && f.extractedPreview.isNotBlank()) " -> ${f.extractedPreview.take(160)}" else ""
+                sb.append("  * '${f.name}' [${f.kind}] (${f.timeLabel})$fp\n")
+            }
         }
         return sb.toString().trimEnd()
     }

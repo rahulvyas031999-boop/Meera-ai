@@ -196,7 +196,37 @@ object MeeraFileStudio {
                         sp.name.equals("Summary", ignoreCase = true) ||
                             sp.table.rows.firstOrNull()?.firstOrNull()?.equals("Sheet / Lot", ignoreCase = true) == true
                     }
-                    val activeSpecs = if (nonSummarySpecs.isNotEmpty()) nonSummarySpecs else sheetSpecs
+                    val newActiveSpecs = if (nonSummarySpecs.isNotEmpty()) nonSummarySpecs else sheetSpecs
+                    val wantsAppendSheet = sourceItem != null && sourceItem.kind != "EXCEL" && (
+                        instLow.contains("sheet 2") || instLow.contains("sheet2") ||
+                        instLow.contains("शीट 2") || instLow.contains("शीट2") || instLow.contains("दूसरी शीट") ||
+                        instLow.contains("append") || instLow.contains("नया टैब") || instLow.contains("new tab") ||
+                        instLow.contains("उसी excel") || instLow.contains("पुरानी excel") ||
+                        instLow.contains("existing excel") || instLow.contains("में जोड़") || instLow.contains("me jod")
+                    )
+                    val targetAppendExcel: SharedFileItem? = if (wantsAppendSheet) {
+                        MeeraFileVault.ensureLoaded(ctx)
+                        val byTitle = if (fileTitle.isNotBlank()) {
+                            MeeraFileVault.filesFlow.value.firstOrNull {
+                                it.kind == "EXCEL" && it.name.contains(fileTitle.replace(extRegex, "").trim(), ignoreCase = true)
+                            }
+                        } else null
+                        byTitle ?: MeeraFileVault.filesFlow.value.firstOrNull { it.kind == "EXCEL" }
+                    } else null
+                    val existingSpecsForAppend = if (targetAppendExcel != null) {
+                        readExistingXlsxSheets(File(targetAppendExcel.localPath))
+                    } else emptyList()
+                    val activeSpecs = if (existingSpecsForAppend.isNotEmpty()) {
+                        val usedNames = existingSpecsForAppend.map { it.name.lowercase(Locale.ROOT) }.toMutableSet()
+                        val renamedNew = newActiveSpecs.mapIndexed { idx, sp ->
+                            val baseNm = if (sp.name.lowercase(Locale.ROOT) in usedNames) {
+                                "Lot_${existingSpecsForAppend.size + idx + 1}"
+                            } else sp.name
+                            usedNames.add(baseNm.lowercase(Locale.ROOT))
+                            sp.copy(name = baseNm)
+                        }
+                        existingSpecsForAppend + renamedNew
+                    } else newActiveSpecs
                     val finalSheets = buildList {
                         addAll(activeSpecs)
                         if (activeSpecs.size >= 2) {
@@ -225,13 +255,14 @@ object MeeraFileStudio {
                     }
                     buildMultiSheetXlsxFile(tempFile, finalSheets)
                     mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                    val totalDataRows = sheetSpecs.sumOf { it.table.dataRowCount }
+                    val totalDataRows = activeSpecs.sumOf { it.table.dataRowCount }
                     val tabNames = finalSheets.joinToString(", ") { it.name }
-                    auditLog = "Tabs=${finalSheets.size} ($tabNames), TotalRows=$totalDataRows, Summary=Verified"
-                    summaryNote = if (sheetSpecs.size >= 2) {
+                    val lotFp = buildLotFingerprint(activeSpecs)
+                    auditLog = "Tabs=${finalSheets.size} ($tabNames), TotalRows=$totalDataRows, Summary=Verified | $lotFp"
+                    summaryNote = if (activeSpecs.size >= 2) {
                         "मल्टी-शीट Excel (${finalSheets.size} टैब: $tabNames — कुल $totalDataRows डेटा रो, हर टैब का अलग =SUM फ़ॉर्मूला)"
                     } else {
-                        "इंडस्ट्रियल Excel '${sheetSpecs.first().name}' ($totalDataRows डेटा रो, बॉर्डर और लाइव फ़ॉर्मूला)"
+                        "इंडस्ट्रियल Excel '${activeSpecs.first().name}' ($totalDataRows डेटा रो, बॉर्डर और लाइव फ़ॉर्मूला)"
                     }
                 }
                 "PDF" -> {
@@ -299,6 +330,131 @@ object MeeraFileStudio {
                 "फ़ाइल बनाने में दिक्कत आई: ${e.message}",
                 "ERROR: File Studio failed -> ${e.message}"
             )
+        }
+    }
+
+    private fun buildLotFingerprint(specs: List<ExcelSheetSpec>): String {
+        val parts = specs.take(4).map { sp ->
+            val dataRows = sp.table.rows.drop(1).filterNot { isSummaryRow(it) }
+            val idCol = if (sp.table.rows.firstOrNull()?.size ?: 0 >= 2) 1 else 0
+            val firstId = dataRows.firstOrNull()?.getOrElse(idCol) { "" }?.trim().orEmpty()
+            val lastId = dataRows.lastOrNull()?.getOrElse(idCol) { "" }?.trim().orEmpty()
+            val numCol = sp.table.decimalColIndices.lastOrNull() ?: sp.table.numericColIndices.lastOrNull()
+            val sumVal = if (numCol != null) dataRows.mapNotNull { parseNumericValue(it.getOrElse(numCol) { "" }) }.sum() else 0.0
+            val idPart = if (firstId.isNotBlank() && lastId.isNotBlank()) " IDs:$firstId..$lastId" else ""
+            val sumPart = if (numCol != null) String.format(Locale.US, " Total:%.2f", sumVal) else ""
+            "${sp.name}(${dataRows.size} rows$idPart$sumPart)"
+        }
+        return "Lots: " + parts.joinToString("; ")
+    }
+
+    /** Zero-dependency local XLSX sheet reader so Sheet-2 Append preserves all existing tabs untouched */
+    private fun readExistingXlsxSheets(file: File): List<ExcelSheetSpec> {
+        if (!file.exists()) return emptyList()
+        return try {
+            val entries = LinkedHashMap<String, ByteArray>()
+            java.util.zip.ZipInputStream(file.inputStream().buffered()).use { zis ->
+                var e = zis.nextEntry
+                while (e != null) {
+                    val n = e.name
+                    if (!e.isDirectory && (n == "xl/workbook.xml" || n == "xl/sharedStrings.xml" || (n.startsWith("xl/worksheets/sheet") && n.endsWith(".xml")))) {
+                        val bos = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        while (true) {
+                            val r = zis.read(buf)
+                            if (r <= 0) break
+                            bos.write(buf, 0, r)
+                        }
+                        entries[n] = bos.toByteArray()
+                    }
+                    zis.closeEntry()
+                    e = zis.nextEntry
+                }
+            }
+            val sharedStrings = mutableListOf<String>()
+            entries["xl/sharedStrings.xml"]?.let { bytes ->
+                val p = android.util.Xml.newPullParser()
+                p.setInput(java.io.ByteArrayInputStream(bytes), "UTF-8")
+                var inSi = false
+                val cur = StringBuilder()
+                var ev = p.eventType
+                while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    when (ev) {
+                        org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                            if (p.name == "si") { inSi = true; cur.setLength(0) }
+                            else if (inSi && p.name == "t") cur.append(p.nextText())
+                        }
+                        org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                            if (p.name == "si") { sharedStrings.add(cur.toString()); inSi = false }
+                        }
+                    }
+                    ev = p.next()
+                }
+            }
+            val sheetNames = mutableListOf<String>()
+            entries["xl/workbook.xml"]?.let { wbBytes ->
+                val wbXml = String(wbBytes, Charsets.UTF_8)
+                Regex("<sheet\\b[^>]*name=\"([^\"]+)\"").findAll(wbXml).forEach { m ->
+                    sheetNames.add(m.groupValues[1])
+                }
+            }
+            val sheetKeys = entries.keys.filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
+                .sortedBy { Regex("sheet(\\d+)\\.xml").find(it)?.groupValues?.get(1)?.toIntOrNull() ?: 999 }
+
+            val out = mutableListOf<ExcelSheetSpec>()
+            sheetKeys.forEachIndexed { idx, key ->
+                val sName = sheetNames.getOrNull(idx) ?: "Sheet${idx + 1}"
+                if (sName.equals("Summary", ignoreCase = true)) return@forEachIndexed
+                val bytes = entries[key] ?: return@forEachIndexed
+                val p = android.util.Xml.newPullParser()
+                p.setInput(java.io.ByteArrayInputStream(bytes), "UTF-8")
+                val rows = mutableListOf<List<String>>()
+                var curRow = mutableListOf<String>()
+                var cellType = ""
+                var inCell = false
+                var cellVal = ""
+                var ev = p.eventType
+                while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    when (ev) {
+                        org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                            when (p.name) {
+                                "row" -> curRow = mutableListOf()
+                                "c" -> {
+                                    inCell = true
+                                    cellType = p.getAttributeValue(null, "t").orEmpty()
+                                    cellVal = ""
+                                }
+                                "v" -> if (inCell) {
+                                    val raw = p.nextText()
+                                    cellVal = if (cellType == "s") sharedStrings.getOrNull(raw.toIntOrNull() ?: -1).orEmpty() else raw
+                                }
+                                "t" -> if (inCell && cellType == "inlineStr") {
+                                    cellVal += p.nextText()
+                                }
+                            }
+                        }
+                        org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                            when (p.name) {
+                                "c" -> { if (inCell) { curRow.add(cellVal.trim()); inCell = false } }
+                                "row" -> {
+                                    if (curRow.any { it.isNotBlank() } && !isSummaryRow(curRow)) {
+                                        rows.add(curRow.toList())
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ev = p.next()
+                }
+                if (rows.size >= 2) {
+                    val audited = auditAndNormalizeTable(rows, forExcel = true)
+                    out.add(ExcelSheetSpec(sName, audited))
+                }
+            }
+            out
+        } catch (e: Exception) {
+            MeeraDebugLog.log("FILE_STUDIO", "readExistingXlsxSheets error: ${e.message}")
+            emptyList()
         }
     }
 
@@ -549,6 +705,7 @@ object MeeraFileStudio {
     }
 
     private fun requestStructuredFilePlan(
+        ctx: Context,
         apiKey: String,
         fmt: String,
         instruction: String,
@@ -564,7 +721,8 @@ object MeeraFileStudio {
             "(3) MULTI-SHEET TABS (EXCEL): If the image/document contains 2 or more separate lots, parties, or distinct tables (e.g. Lot 622208 with 44 rolls and Lot 622209 with 19 rolls), return them as separate tabs inside `sheets: [{\"sheet_name\":\"Lot 622208\",\"headers\":[...],\"rows\":[...],\"sum_cols\":[...],\"decimal_cols\":[...]}, ...]` so each lot gets its own tab and its own live Total/Average! For a single table, use either a 1-item `sheets` array or top-level `headers` + `rows`. " +
             "(4) Set `sum_cols` to the 0-based column indices that should have live =SUM / =AVERAGE totals (e.g. Weight, Amount, Qty — NEVER Serial/Roll/ID/Phone columns) and `decimal_cols` to columns needing 0.00 formatting. " +
             "(5) Do NOT put Total/Average rows inside `rows` (the app adds live formulas automatically). " +
-            "(6) If any handwritten/blurry value is genuinely uncertain, note it briefly in `uncertain_rows`; otherwise return []."
+            "(6) If any handwritten/blurry value is genuinely uncertain, note it briefly in `uncertain_rows`; otherwise return []. " +
+            "(7) INCREMENTAL LOT / CONTINUATION PAPER RULE: If the user asks to extract ONLY the new/next lot (or append as Sheet 2 / Lot 2) and an EXISTING EXCEL LOT FINGERPRINT is provided below (e.g. 36 rolls IDs 8762..7681 already done), SKIP those already-extracted rows and output ONLY the NEW lot rows! If NO prior Excel exists and the page has 2+ separate lots (e.g. numbering restarts from 1 after a circled total like 36), put each lot in its own tab inside `sheets[]` (e.g. Lot_1, Lot_2)."
 
         val schemaPrompt = if (fmt == "EXCEL") {
             "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"sheets\":[{\"sheet_name\":\"Lot_1\",\"headers\":[\"Col1\",\"Col2\"],\"rows\":[[\"v1\",\"v2\"]],\"sum_cols\":[1],\"decimal_cols\":[1]}],\"uncertain_rows\":[]}. $naturalGuidance"
@@ -594,7 +752,17 @@ object MeeraFileStudio {
                 }
             }
         }
-        parts.put(JSONObject().put("text", "$schemaPrompt\n\nUSER INSTRUCTION:\n$instruction"))
+        val recentExcelNotes = if (fmt == "EXCEL" && sourceItem != null && sourceItem.kind != "EXCEL") {
+            MeeraFileVault.ensureLoaded(ctx)
+            MeeraFileVault.filesFlow.value
+                .filter { it.kind == "EXCEL" && it.extractedPreview.isNotBlank() }
+                .take(3)
+                .joinToString("\n") { "- Existing Vault Excel '${it.name}': ${it.extractedPreview.take(220)}" }
+        } else ""
+        val existingLotCtx = if (recentExcelNotes.isNotBlank()) {
+            "\n\nEXISTING EXCEL LOT FINGERPRINTS ALREADY IN VAULT:\n$recentExcelNotes"
+        } else ""
+        parts.put(JSONObject().put("text", "$schemaPrompt$existingLotCtx\n\nUSER INSTRUCTION:\n$instruction"))
 
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
