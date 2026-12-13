@@ -1,0 +1,354 @@
+package com.meraai.app
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Environment
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+data class PendingVoiceNoteDraft(
+    val recipient: String,
+    val targetApp: String,
+    val scriptText: String,
+    val pcmBytes: ByteArray,
+    val shareFile: File,
+    val downloadsPath: String,
+    val durationSec: Float,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+object MeeraVoiceNoteEngine {
+    @Volatile var pendingDraft: PendingVoiceNoteDraft? = null
+
+    /**
+     * Wired by VoiceViewModel so voice note previews play through the active PcmPlayer
+     * with live mic echo-guard protection. Returns true if handled by VoiceViewModel.
+     */
+    @Volatile var onPlayVoiceNotePreview: ((pcm: ByteArray, durationMs: Long) -> Boolean)? = null
+
+    private val vnHttp: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun createAndPreviewVoiceNote(
+        ctx: Context,
+        recipient: String,
+        scriptText: String,
+        targetApp: String = "whatsapp"
+    ): ToolExecutionResult {
+        val cleanScript = scriptText.trim()
+        val cleanRecipient = recipient.trim()
+        val cleanApp = targetApp.trim().lowercase(Locale.US).ifBlank { "whatsapp" }
+
+        if (cleanScript.isBlank()) {
+            return ToolExecutionResult(
+                true, "create_voice_note",
+                "वॉइस नोट में क्या बोलना है, कृपया बताइए।",
+                "ERROR: script_text is empty."
+            )
+        }
+
+        val prefs = Prefs(ctx)
+        val taskKey = prefs.getTaskApiKey()
+        if (taskKey.isBlank()) {
+            return ToolExecutionResult(
+                true, "create_voice_note",
+                "पहले Gemini API Key डालनी होगी।",
+                "ERROR: Missing Task API Key."
+            )
+        }
+
+        val bgId = MeeraBackgroundMonitor.startTask(
+            title = "Voice Note: ${cleanRecipient.ifBlank { "Saved Note" }}",
+            category = "AI Voice Note",
+            modelUsed = prefs.ttsModel.ifBlank { Cfg.TTS_MODELS.first() },
+            initialStep = "मीरा की आवाज़ में वॉइस नोट तैयार हो रहा है...",
+            initialPercent = 25
+        )
+
+        return try {
+            val rest = GeminiRest(vnHttp) { prefs.getTaskApiKey() }
+            val pcm = runBlocking {
+                rest.tts(
+                    text = cleanScript,
+                    voice = prefs.voice,
+                    preferredTts = prefs.ttsModel.ifBlank { Cfg.TTS_MODELS.first() },
+                    persona = prefs.persona,
+                    gfMode = prefs.girlfriendMode
+                )
+            }
+            if (pcm.isEmpty()) {
+                MeeraBackgroundMonitor.completeTask(bgId, false, "ऑडियो जनरेट नहीं हो पाया")
+                return ToolExecutionResult(
+                    true, "create_voice_note",
+                    "वॉइस नोट की आवाज़ अभी बन नहीं पाई, कृपया एक बार फिर कोशिश करें।",
+                    "FAILED: TTS returned empty audio."
+                )
+            }
+
+            val durationMs = ((pcm.size.toDouble() / (Cfg.OUT_RATE * 2.0)) * 1000.0).toLong().coerceAtLeast(600L)
+            val durationSec = durationMs / 1000f
+            val wavBytes = encodePcmToWav(pcm, Cfg.OUT_RATE, 1, 16)
+
+            val stamp = SimpleDateFormat("ddMMyy_HHmmss", Locale.US).format(Date())
+            val safeRec = cleanRecipient.replace(Regex("[^a-zA-Z0-9\\u0900-\\u097F_-]+"), "_").trim('_').take(24).ifBlank { "Note" }
+            val fileName = "Meera_VoiceNote_${safeRec}_$stamp.wav"
+
+            // 1. Save permanent copy in Downloads/MeeraVoiceNotes/
+            val downloadsPath = saveToDownloads(ctx, fileName, wavBytes)
+
+            // 2. Save FileProvider-safe copy in app cache for instant WhatsApp/Share attachment
+            val shareDir = File(ctx.cacheDir, "meera_voice_notes").apply { mkdirs() }
+            val shareFile = File(shareDir, fileName)
+            shareFile.writeBytes(wavBytes)
+
+            val draft = PendingVoiceNoteDraft(
+                recipient = cleanRecipient,
+                targetApp = cleanApp,
+                scriptText = cleanScript,
+                pcmBytes = pcm,
+                shareFile = shareFile,
+                downloadsPath = downloadsPath,
+                durationSec = durationSec
+            )
+            pendingDraft = draft
+
+            MeeraBackgroundMonitor.updateProgress(bgId, 75, "प्रीव्यू चलाया जा रहा है (${String.format(Locale.US, "%.1f", durationSec)}s)...")
+            playPreviewBlocking(pcm, durationMs)
+
+            val recLabel = if (cleanRecipient.isNotBlank()) cleanRecipient else "मोबाइल"
+            val chatCard = "🎙️ [AI Voice Note तैयार • ${String.format(Locale.US, "%.1f", durationSec)}s]\n" +
+                "• किसके लिए: $recLabel ($cleanApp)\n" +
+                "• स्क्रिप्ट: \"$cleanScript\"\n" +
+                "• सेव पाथ: $downloadsPath"
+            MeeraAgentFactory.onDeliverToChat?.invoke("AI Voice Note", chatCard)
+            MeeraBackgroundMonitor.completeTask(bgId, true, "प्रीव्यू पूरा — भेजने की पुष्टि बाकी ($fileName)")
+
+            val askTarget = if (cleanRecipient.isNotBlank()) "$cleanRecipient को" else "इसे"
+            ToolExecutionResult(
+                true,
+                "create_voice_note",
+                "वॉइस नोट सुन लिया? क्या मैं इसे $askTarget भेज दूँ, या कुछ बदलना है?",
+                "VERIFIED_SUCCESS: Voice note '${fileName}' (${String.format(Locale.US, "%.1f", durationSec)}s) created, saved to '$downloadsPath', and its AUDIO PREVIEW JUST PLAYED ALOUD to Rahul. " +
+                    "DO NOT send it yet! Ask Rahul in ONE short warm sentence whether he liked the preview and wants you to send it to '${cleanRecipient.ifBlank { "the recipient" }}' now (or edit/save only)."
+            )
+        } catch (e: Exception) {
+            MeeraDebugLog.log("VOICE_NOTE", "create failed: ${e.message}")
+            MeeraBackgroundMonitor.completeTask(bgId, false, "एरर: ${e.message}")
+            ToolExecutionResult(
+                true, "create_voice_note",
+                "वॉइस नोट बनाने में थोड़ी दिक्कत आई, कृपया दोबारा बोलें।",
+                "ERROR: ${e.message}"
+            )
+        }
+    }
+
+    fun handleVoiceNoteAction(
+        ctx: Context,
+        action: String,
+        recipientOverride: String = ""
+    ): ToolExecutionResult {
+        val draft = pendingDraft ?: return ToolExecutionResult(
+            true, "send_voice_note",
+            "अभी कोई तैयार वॉइस नोट ड्राफ़्ट नहीं है। पहले बताइए किसके लिए और क्या वॉइस नोट बनाना है।",
+            "FAILED: No pending voice note draft exists."
+        )
+
+        val act = action.trim().lowercase(Locale.US).ifBlank { "send_whatsapp" }
+        val finalRecipient = recipientOverride.trim().ifBlank { draft.recipient }
+
+        return when (act) {
+            "replay", "replay_preview", "preview" -> {
+                val durationMs = (draft.durationSec * 1000f).toLong().coerceAtLeast(600L)
+                playPreviewBlocking(draft.pcmBytes, durationMs)
+                ToolExecutionResult(
+                    true, "send_voice_note",
+                    "दोबारा सुना दिया—अब भेज दूँ?",
+                    "VERIFIED_SUCCESS: Replayed voice note preview aloud. Ask Rahul in 1 short line if you should send it now."
+                )
+            }
+            "save_only", "save" -> {
+                val path = draft.downloadsPath
+                pendingDraft = null
+                ToolExecutionResult(
+                    true, "send_voice_note",
+                    "ठीक है, वॉइस नोट आपके मोबाइल के Downloads फ़ोल्डर में सेव कर दिया है।",
+                    "VERIFIED_SUCCESS: Voice note kept saved at '$path' and draft cleared."
+                )
+            }
+            "cancel", "discard", "delete" -> {
+                pendingDraft = null
+                ToolExecutionResult(
+                    true, "send_voice_note",
+                    "ठीक है, वॉइस नोट ड्राफ़्ट कैंसिल कर दिया है।",
+                    "VERIFIED_SUCCESS: Voice note draft cancelled."
+                )
+            }
+            "share_other", "share" -> {
+                val uri = resolveShareUri(ctx, draft.shareFile) ?: return ToolExecutionResult(
+                    true, "send_voice_note",
+                    "ऑडियो फ़ाइल शेयर लिंक बनाने में दिक्कत आई।",
+                    "ERROR: Could not resolve FileProvider URI for voice note."
+                )
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "audio/wav"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val chooser = Intent.createChooser(shareIntent, "Meera Voice Note भेजें").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ctx.startActivity(chooser)
+                pendingDraft = null
+                ToolExecutionResult(
+                    true, "send_voice_note",
+                    "शेयर मेन्यू खोल दिया है—जिस ऐप में चाहें वॉइस नोट भेज दें।",
+                    "VERIFIED_SUCCESS: Android Share Sheet opened with voice note '${draft.shareFile.name}' attached."
+                )
+            }
+            else -> {
+                val uri = resolveShareUri(ctx, draft.shareFile) ?: return ToolExecutionResult(
+                    true, "send_voice_note",
+                    "वॉइस नोट अटैच करने में दिक्कत आई।",
+                    "ERROR: Could not resolve FileProvider URI for WhatsApp voice note."
+                )
+                val pm = ctx.packageManager
+                val waPkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull { pkg ->
+                    try { pm.getPackageInfo(pkg, 0); true } catch (_: Exception) { false }
+                }
+                if (waPkg == null) {
+                    return handleVoiceNoteAction(ctx, "share_other", finalRecipient)
+                }
+                val waIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "audio/wav"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    setPackage(waPkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                ctx.startActivity(waIntent)
+                pendingDraft = null
+                val recHint = if (finalRecipient.isNotBlank()) " Target recipient: '$finalRecipient'." else ""
+                ToolExecutionResult(
+                    true, "send_voice_note",
+                    "WhatsApp पर वॉइस नोट अटैच कर दिया है।",
+                    "WHATSAPP_SHARE_OPENED: Voice note '${draft.shareFile.name}' is ALREADY attached in WhatsApp.$recHint " +
+                        "Now use your live screen tools (read_screen, tap_element, type_text) to search/select '${finalRecipient.ifBlank { "the recipient" }}', tap the green Next/Send arrow, and confirm final Send on any preview dialog!"
+                )
+            }
+        }
+    }
+
+    private fun playPreviewBlocking(pcm: ByteArray, durationMs: Long) {
+        val handledByVm = try {
+            onPlayVoiceNotePreview?.invoke(pcm, durationMs) == true
+        } catch (_: Exception) {
+            false
+        }
+        if (handledByVm) {
+            try { Thread.sleep(durationMs + 350L) } catch (_: Exception) {}
+            return
+        }
+        var tmp: PcmPlayer? = null
+        try {
+            tmp = PcmPlayer()
+            tmp.enqueue(pcm)
+            Thread.sleep(durationMs + 400L)
+        } catch (_: Exception) {
+        } finally {
+            try { tmp?.release() } catch (_: Exception) {}
+        }
+    }
+
+    private fun saveToDownloads(ctx: Context, fileName: String, wavBytes: ByteArray): String {
+        val candidates = listOfNotNull(
+            try {
+                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "MeeraVoiceNotes")
+            } catch (_: Exception) { null },
+            try {
+                File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "MeeraVoiceNotes")
+            } catch (_: Exception) { null },
+            File(ctx.filesDir, "MeeraVoiceNotes")
+        )
+        for (dir in candidates) {
+            try {
+                if (!dir.exists()) dir.mkdirs()
+                val out = File(dir, fileName)
+                out.writeBytes(wavBytes)
+                if (out.exists() && out.length() > 44) return out.absolutePath
+            } catch (_: Exception) {}
+        }
+        return fileName
+    }
+
+    private fun resolveShareUri(ctx: Context, primaryFile: File): Uri? {
+        val authority = "${ctx.packageName}.fileprovider"
+        val candidates = mutableListOf(primaryFile)
+        try {
+            val fDir = File(ctx.filesDir, "meera_voice_notes").apply { mkdirs() }
+            val fCopy = File(fDir, primaryFile.name)
+            if (!fCopy.exists()) primaryFile.copyTo(fCopy, overwrite = true)
+            candidates.add(fCopy)
+        } catch (_: Exception) {}
+        try {
+            val eDir = File(ctx.getExternalFilesDir(null), "meera_voice_notes").apply { mkdirs() }
+            val eCopy = File(eDir, primaryFile.name)
+            if (!eCopy.exists()) primaryFile.copyTo(eCopy, overwrite = true)
+            candidates.add(eCopy)
+        } catch (_: Exception) {}
+
+        for (f in candidates) {
+            try {
+                return FileProvider.getUriForFile(ctx, authority, f)
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
+    private fun encodePcmToWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val blockAlign = channels * bitsPerSample / 8
+        val dataSize = pcm.size
+        val chunkSize = 36 + dataSize
+        val out = ByteArrayOutputStream(44 + dataSize)
+
+        fun writeStr(s: String) = out.write(s.toByteArray(Charsets.US_ASCII))
+        fun writeIntLE(v: Int) {
+            out.write(v and 0xFF)
+            out.write((v shr 8) and 0xFF)
+            out.write((v shr 16) and 0xFF)
+            out.write((v shr 24) and 0xFF)
+        }
+        fun writeShortLE(v: Int) {
+            out.write(v and 0xFF)
+            out.write((v shr 8) and 0xFF)
+        }
+
+        writeStr("RIFF")
+        writeIntLE(chunkSize)
+        writeStr("WAVE")
+        writeStr("fmt ")
+        writeIntLE(16)
+        writeShortLE(1)
+        writeShortLE(channels)
+        writeIntLE(sampleRate)
+        writeIntLE(byteRate)
+        writeShortLE(blockAlign)
+        writeShortLE(bitsPerSample)
+        writeStr("data")
+        writeIntLE(dataSize)
+        out.write(pcm)
+        return out.toByteArray()
+    }
+}

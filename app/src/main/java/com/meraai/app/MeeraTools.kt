@@ -883,6 +883,27 @@ object MeeraTools {
                     .put("properties", JSONObject()
                         .put("target", JSONObject().put("type", "STRING").put("description", "'all', 'ui', or a keyword matching the task to cancel"))))
         )
+        funcs.put(
+            JSONObject()
+                .put("name", "create_voice_note")
+                .put("description", "Generate an AI voice note in Meera's voice (using Task API Key), save it to Downloads/MeeraVoiceNotes, and PLAY THE AUDIO PREVIEW ALOUD to Rahul for confirmation BEFORE sending. Always craft a natural spoken script introducing yourself as Rahul's assistant Meera.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("recipient", JSONObject().put("type", "STRING").put("description", "Person or group name/number to send the voice note to (or empty if save-only)"))
+                        .put("script_text", JSONObject().put("type", "STRING").put("description", "Exact natural Hindi/Hinglish/English spoken text to record in the voice note (e.g. 'Namaste Sumit, main Rahul ki assistant Meera bol rahi hoon. Rahul ne kaha hai ki bazaar se sabzi ke saath kele bhi lete aana!')"))
+                        .put("target_app", JSONObject().put("type", "STRING").put("description", "Intended app: 'whatsapp' (default), 'share_other', or 'save_only'")))
+                    .put("required", JSONArray().put("script_text")))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "send_voice_note")
+                .put("description", "Execute Rahul's decision AFTER he hears the voice note preview: send the pending voice note on WhatsApp ('send_whatsapp'), open Share Sheet for other apps ('share_other'), keep saved in Downloads ('save_only'), replay preview ('replay_preview'), or cancel ('cancel').")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("action", JSONObject().put("type", "STRING").put("description", "One of: send_whatsapp, share_other, save_only, replay_preview, cancel"))
+                        .put("recipient", JSONObject().put("type", "STRING").put("description", "Optional recipient name/number override")))
+                    .put("required", JSONArray().put("action")))
+        )
         return JSONArray().put(JSONObject().put("functionDeclarations", funcs))
     }
 
@@ -1721,6 +1742,17 @@ object MeeraTools {
             "cancel_background_tasks" -> {
                 val t = args.optString("target", "all").trim()
                 MeeraTaskOrchestrator.cancelTasks(t)
+            }
+            "create_voice_note" -> {
+                val rec = args.optString("recipient", "").trim()
+                val script = args.optString("script_text", "").trim()
+                val appHint = args.optString("target_app", "whatsapp").trim()
+                MeeraVoiceNoteEngine.createAndPreviewVoiceNote(ctx, rec, script, appHint)
+            }
+            "send_voice_note" -> {
+                val act = args.optString("action", "send_whatsapp").trim()
+                val rec = args.optString("recipient", "").trim()
+                MeeraVoiceNoteEngine.handleVoiceNoteAction(ctx, act, rec)
             }
             else -> ToolExecutionResult(false)
         }

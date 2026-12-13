@@ -109,6 +109,19 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         MeeraWake.syncFromPrefs(appCtx)
         installConfigBridge()
         MeeraFileVault.ensureLoaded(appCtx)
+        MeeraVoiceNoteEngine.onPlayVoiceNotePreview = { pcm, durationMs ->
+            val p = player
+            if (p != null) {
+                val now = System.currentTimeMillis()
+                postSpeechEchoGuardUntil = maxOf(postSpeechEchoGuardUntil, now + durationMs + 950L)
+                toolConfirmProtectUntil = maxOf(toolConfirmProtectUntil, now + durationMs + 3500L)
+                setState(VState.ASSISTANT_SPEAKING)
+                p.enqueue(pcm)
+                true
+            } else {
+                false
+            }
+        }
         MeeraAgentFactory.onDeliverToChat = { roleTitle, fullOut ->
             appendChatLog("model", fullOut)
             _ui.update { it.copy(lastToolStatus = "🤖 $roleTitle") }
