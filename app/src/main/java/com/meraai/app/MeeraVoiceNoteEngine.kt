@@ -100,7 +100,8 @@ object MeeraVoiceNoteEngine {
 
             val durationMs = ((pcm.size.toDouble() / (Cfg.OUT_RATE * 2.0)) * 1000.0).toLong().coerceAtLeast(600L)
             val durationSec = durationMs / 1000f
-            val wavBytes = encodePcmToWav(pcm, Cfg.OUT_RATE, 1, 16)
+            val paddedPcm = padSilence(pcm, Cfg.OUT_RATE, leadMs = 150, tailMs = 850)
+            val wavBytes = encodePcmToWav(paddedPcm, Cfg.OUT_RATE, 1, 16)
 
             val stamp = SimpleDateFormat("ddMMyy_HHmmss", Locale.US).format(Date())
             val safeRec = cleanRecipient.replace(Regex("[^a-zA-Z0-9\\u0900-\\u097F_-]+"), "_").trim('_').take(24).ifBlank { "Note" }
@@ -314,6 +315,15 @@ object MeeraVoiceNoteEngine {
             } catch (_: Exception) {}
         }
         return null
+    }
+
+    private fun padSilence(pcm: ByteArray, sampleRate: Int, leadMs: Int, tailMs: Int): ByteArray {
+        val bytesPerMs = (sampleRate * 2) / 1000
+        val leadBytes = ((leadMs * bytesPerMs) / 2) * 2
+        val tailBytes = ((tailMs * bytesPerMs) / 2) * 2
+        val out = ByteArray(leadBytes + pcm.size + tailBytes)
+        System.arraycopy(pcm, 0, out, leadBytes, pcm.size)
+        return out
     }
 
     private fun encodePcmToWav(pcm: ByteArray, sampleRate: Int, channels: Int, bitsPerSample: Int): ByteArray {

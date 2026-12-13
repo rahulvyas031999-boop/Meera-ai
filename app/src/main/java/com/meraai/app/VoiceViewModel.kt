@@ -96,6 +96,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     @Volatile private var toolCalledThisTurn = false
     private val activeToolsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var postSpeechEchoGuardUntil = 0L
+    @Volatile private var lastAiSpokeAt = 0L
     @Volatile private var toolResponseGraceUntil = 0L
     @Volatile private var toolConfirmProtectUntil = 0L
     private val livePreRoll = ArrayDeque<ShortArray>()
@@ -1111,7 +1112,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
 
         override fun onInputText(t: String) {
             dropAudio = false
-            if (newUserTurn) { userBuf.clear(); aiBuf.clear(); newUserTurn = false }
+            if (newUserTurn) { userBuf.clear(); aiBuf.clear(); lastAiSpokeAt = 0L; newUserTurn = false }
             userBuf.append(t)
             _ui.update { it.copy(user = userBuf.toString().trim(), ai = "") }
         }
@@ -1155,6 +1156,14 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         batchedResponses.add(Triple(id, name, payload))
                     }
                     val nowDone = System.currentTimeMillis()
+                    val hardMuteTools = setOf(
+                        "finish_mission", "save_pending_proposal",
+                        "clear_pending_proposal", "save_context_graph_relation"
+                    )
+                    val spokeRecently = aiBuf.length > 18 || (nowDone - lastAiSpokeAt) < 12000L
+                    if (spokeRecently && calls.isNotEmpty() && calls.all { it.second in hardMuteTools }) {
+                        dropAudio = true
+                    }
                     toolResponseGraceUntil = nowDone + 1800L
                     toolConfirmProtectUntil = nowDone + 6500L
                     live?.sendToolResponses(batchedResponses)
@@ -1193,6 +1202,14 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     }
                     val payload = baseData + suffix
                     val nowDone = System.currentTimeMillis()
+                    val hardMuteTools = setOf(
+                        "finish_mission", "save_pending_proposal",
+                        "clear_pending_proposal", "save_context_graph_relation"
+                    )
+                    val spokeRecently = aiBuf.length > 18 || (nowDone - lastAiSpokeAt) < 12000L
+                    if (spokeRecently && name in hardMuteTools) {
+                        dropAudio = true
+                    }
                     toolResponseGraceUntil = nowDone + 1800L
                     toolConfirmProtectUntil = nowDone + 6500L
                     live?.sendToolResponse(id, name, payload)
@@ -1220,7 +1237,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             }
             if (finishedAiText.isNotBlank()) {
                 appendChatLog("model", finishedAiText)
-                postSpeechEchoGuardUntil = System.currentTimeMillis() + 850L
+                val nowDoneTurn = System.currentTimeMillis()
+                lastAiSpokeAt = nowDoneTurn
+                postSpeechEchoGuardUntil = nowDoneTurn + 850L
             }
             userBuf.clear(); aiBuf.clear()
             if (activeToolsInFlight.get() == 0) toolCalledThisTurn = false
