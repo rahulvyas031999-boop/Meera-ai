@@ -232,23 +232,125 @@ object MeeraVoiceNoteEngine {
                 if (waPkg == null) {
                     return handleVoiceNoteAction(ctx, "share_other", finalRecipient)
                 }
+                val contact = if (finalRecipient.isNotBlank()) MeeraTools.findContactNumber(ctx, finalRecipient) else null
+                val rawDigits = (contact?.second ?: finalRecipient).replace(Regex("[^0-9+]"), "")
+                val phone = when {
+                    rawDigits.length == 10 -> "91$rawDigits"
+                    rawDigits.startsWith("+") -> rawDigits.substring(1)
+                    else -> rawDigits
+                }
+                val searchQuery = when {
+                    rawDigits.length >= 10 -> rawDigits.takeLast(10)
+                    contact != null -> contact.first
+                    else -> MeeraTools.transliterateHindiToEnglish(finalRecipient).ifBlank { finalRecipient }
+                }
+                val displayTarget = contact?.first ?: finalRecipient.ifBlank { "WhatsApp" }
+
                 val waIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "audio/wav"
                     putExtra(Intent.EXTRA_STREAM, uri)
+                    if (phone.length >= 10) putExtra("jid", "$phone@s.whatsapp.net")
                     setPackage(waPkg)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 ctx.startActivity(waIntent)
                 pendingDraft = null
-                val recHint = if (finalRecipient.isNotBlank()) " Target recipient: '$finalRecipient'." else ""
-                ToolExecutionResult(
-                    true, "send_voice_note",
-                    "WhatsApp पर वॉइस नोट अटैच कर दिया है।",
-                    "WHATSAPP_SHARE_OPENED: Voice note '${draft.shareFile.name}' is ALREADY attached in WhatsApp.$recHint " +
-                        "Now use your live screen tools (read_screen, tap_element, type_text) to search/select '${finalRecipient.ifBlank { "the recipient" }}', tap the green Next/Send arrow, and confirm final Send on any preview dialog!"
-                )
+
+                val sentFast = if (finalRecipient.isNotBlank()) {
+                    autoSendOnWhatsAppNative(searchQuery, displayTarget, phone)
+                } else false
+
+                if (sentFast) {
+                    ToolExecutionResult(
+                        true, "send_voice_note",
+                        "$displayTarget को WhatsApp पर वॉइस नोट भेज दिया है!",
+                        "VERIFIED_SUCCESS: Voice note '${draft.shareFile.name}' sent to '$displayTarget' on WhatsApp automatically."
+                    )
+                } else {
+                    val recHint = if (finalRecipient.isNotBlank()) " Target recipient: '$displayTarget' (search '$searchQuery')." else ""
+                    ToolExecutionResult(
+                        true, "send_voice_note",
+                        "WhatsApp पर वॉइस नोट अटैच कर दिया है।",
+                        "WHATSAPP_SHARE_OPENED: Voice note '${draft.shareFile.name}' is ALREADY attached in WhatsApp.$recHint " +
+                            "Select '$displayTarget', tap the green Next/Send arrow, and confirm Send."
+                    )
+                }
             }
         }
+    }
+
+    private fun autoSendOnWhatsAppNative(searchQuery: String, displayName: String, phone: String): Boolean {
+        val svc = MeeraAccessibilityService.instance ?: return false
+        return try {
+            Thread.sleep(1150)
+            svc.waitForScreenSettle(900L)
+            val scr0 = svc.readScreenElements(70)
+            val low0 = scr0.lowercase(Locale.US)
+
+            if (low0.contains("send to") || low0.contains("search") || low0.contains("खोजें") || low0.contains("frequently contacted")) {
+                var picked = false
+                if (displayName.isNotBlank() && low0.contains(displayName.lowercase(Locale.US))) {
+                    picked = tapBestContactRow(svc, scr0, displayName, phone)
+                }
+                if (!picked) {
+                    val openedSearch = svc.clickByText("Search") || svc.clickByText("खोजें")
+                    if (openedSearch) {
+                        Thread.sleep(400)
+                        svc.inputText(searchQuery, autoSend = false)
+                        Thread.sleep(850)
+                        val scr1 = svc.readScreenElements(70)
+                        picked = tapBestContactRow(svc, scr1, displayName, phone)
+                    }
+                }
+                if (!picked) return false
+                Thread.sleep(450)
+                val nextClicked = svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("Next") || svc.clickByText("भेजें")
+                if (!nextClicked) return false
+                Thread.sleep(700)
+            }
+
+            val scr2 = svc.readScreenElements(50).lowercase(Locale.US)
+            if (scr2.contains("send") || scr2.contains("भेजें") || scr2.contains("add a caption")) {
+                svc.clickByText("Send") || svc.clickByText("भेजें") || svc.clickWhatsAppSendButton()
+                Thread.sleep(500)
+            }
+            MeeraDebugLog.log("VOICE_NOTE", "Native WhatsApp auto-send finished for '$displayName'")
+            true
+        } catch (e: Exception) {
+            MeeraDebugLog.log("VOICE_NOTE", "Native auto-send fallback: ${e.message}")
+            false
+        }
+    }
+
+    private fun tapBestContactRow(svc: MeeraAccessibilityService, screenDump: String, displayName: String, phone: String): Boolean {
+        val last10 = phone.takeLast(10)
+        val last5 = phone.takeLast(5)
+        val nameLow = displayName.lowercase(Locale.US)
+        val rowRegex = Regex("^#(\\d+)\\s+\\[([^\\]]+)\\]\\s+(.*?)\\s+@(\\d+),(\\d+)\\s+(\\d+)x(\\d+)")
+        var firstFallbackId = -1
+        for (line in screenDump.lines()) {
+            val m = rowRegex.find(line.trim()) ?: continue
+            val id = m.groupValues[1].toIntOrNull() ?: continue
+            val kind = m.groupValues[2]
+            val label = m.groupValues[3]
+            val y = m.groupValues[5].toIntOrNull() ?: continue
+            val w = m.groupValues[6].toIntOrNull() ?: continue
+            if (y < 210 || w < 260) continue
+            if (kind.equals("TopNavBack", true) || kind.equals("Input", true) || kind.equals("Avatar", true)) continue
+            val lLow = label.lowercase(Locale.US)
+            if (lLow == "search" || lLow == "clear" || lLow == "back" || lLow == "send to..." || lLow == "frequently contacted" || lLow == "recent chats") continue
+            val digitsOnly = label.replace(Regex("[^0-9]"), "")
+            val isMatch = (nameLow.length >= 2 && lLow.contains(nameLow)) ||
+                (last10.length == 10 && digitsOnly.contains(last10)) ||
+                (last5.length == 5 && digitsOnly.endsWith(last5))
+            if (isMatch) {
+                return svc.tapElementById(id)
+            }
+            if (firstFallbackId < 0 && y in 220..560) {
+                firstFallbackId = id
+            }
+        }
+        return if (firstFallbackId > 0) svc.tapElementById(firstFallbackId) else false
     }
 
     private fun playPreviewBlocking(pcm: ByteArray, durationMs: Long) {

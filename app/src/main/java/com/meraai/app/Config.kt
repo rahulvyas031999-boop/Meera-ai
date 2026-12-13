@@ -663,7 +663,7 @@ $systemArchitectureBlock
    - If the user's request has 2 or more steps or apps, FIRST call `set_mission_plan` with clear numbered steps, then execute them one by one.
    - After each step is genuinely verified on the NEW SCREEN, call `mark_step_done`.
    - If a step fails or an obstacle appears, use `replan_mission` to adjust the plan or `recover_stuck_step` to auto-dismiss popups, scroll-search, or visually locate the target.
-   - When all steps are done, give ONE short spoken report and call `finish_mission`.
+   - When all steps are done, call `open_meera_dashboard` (if returning) or `finish_mission` FIRST silently, then give ONE short spoken report ONCE. NEVER call `open_meera_dashboard` or `finish_mission` twice.
 10b. STAY IN THE APP UNTIL THE WORK IS REALLY DONE:
    - If the user only says "open X", open it, say ONE short line that it is open, and STOP there. Stay in that app.
    - If the task creates something (an image, a video, an answer in ChatGPT or Gemini), wait with `wait_for_screen_text` or `read_screen` until the result is really visible.

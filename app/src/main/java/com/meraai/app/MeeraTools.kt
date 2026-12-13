@@ -960,9 +960,10 @@ object MeeraTools {
                 MeeraCodePatcher.closeScreen()
                 val intent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
                 if (intent != null) {
+                    MeeraMission.clear(ctx)
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
                     ctx.startActivity(intent)
-                    ToolExecutionResult(true, name, "ठीक है चलो, वापस डैशबोर्ड पर आ गई हूँ!", "VERIFIED_SUCCESS: Closed Terminal and returned to Meera Home Dashboard")
+                    ToolExecutionResult(true, name, "ठीक है चलो, वापस डैशबोर्ड पर आ गई हूँ!", "VERIFIED_SUCCESS: Returned to Meera Home Dashboard and mission closed automatically. Do NOT call open_meera_dashboard or finish_mission again.")
                 } else ToolExecutionResult(true, name, "डैशबोर्ड नहीं मिला।", "ERROR")
             }
             @Suppress("NewApi")

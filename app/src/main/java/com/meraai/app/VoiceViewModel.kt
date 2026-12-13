@@ -97,6 +97,8 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     private val activeToolsInFlight = java.util.concurrent.atomic.AtomicInteger(0)
     @Volatile private var postSpeechEchoGuardUntil = 0L
     @Volatile private var lastAiSpokeAt = 0L
+    @Volatile private var suppressModelReplyUntil = 0L
+    @Volatile private var lastDashboardReturnAt = 0L
     @Volatile private var toolResponseGraceUntil = 0L
     @Volatile private var toolConfirmProtectUntil = 0L
     private val livePreRoll = ArrayDeque<ShortArray>()
@@ -1014,6 +1016,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             utter.clear(); utter.addAll(preRoll); collecting = true
         } else {
             dropAudio = true
+            suppressModelReplyUntil = 0L
             liveTurnOpen = false
         }
         detector.forceSpeaking()
@@ -1097,7 +1100,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         }
 
         override fun onAudio(pcm: ByteArray) {
-            if (dropAudio || !active) return
+            if (dropAudio || !active || System.currentTimeMillis() < suppressModelReplyUntil) return
             liveTurnOpen = true
             if (st != VState.ASSISTANT_SPEAKING) {
                 if (firstAudioPending) {
@@ -1112,13 +1115,14 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
 
         override fun onInputText(t: String) {
             dropAudio = false
+            suppressModelReplyUntil = 0L
             if (newUserTurn) { userBuf.clear(); aiBuf.clear(); lastAiSpokeAt = 0L; newUserTurn = false }
             userBuf.append(t)
             _ui.update { it.copy(user = userBuf.toString().trim(), ai = "") }
         }
 
         override fun onOutputText(t: String) {
-            if (dropAudio) return
+            if (dropAudio || System.currentTimeMillis() < suppressModelReplyUntil) return
             aiBuf.append(t)
             _ui.update { it.copy(ai = aiBuf.toString().trim()) }
         }
@@ -1134,7 +1138,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                             MeeraDebugLog.log("LIVE_TOOL", "$name args=$args -> ${it.rawDataForAi.take(100)}")
                         }
                         _ui.update { it.copy(lastToolStatus = "⚡ $name") }
-                        val alreadySpoke = aiBuf.length > 18
+                        val alreadySpoke = aiBuf.length > 18 || (System.currentTimeMillis() - lastAiSpokeAt) < 12000L
                         val isScreenActionTool = name in setOf(
                             "open_app", "tap_element", "screen_action", "tap_coordinates",
                             "navigate_to_app_home", "dismiss_popup_or_overlay",
@@ -1157,12 +1161,17 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     }
                     val nowDone = System.currentTimeMillis()
                     val hardMuteTools = setOf(
-                        "finish_mission", "save_pending_proposal",
-                        "clear_pending_proposal", "save_context_graph_relation"
+                        "finish_mission", "mark_step_done", "open_meera_dashboard",
+                        "save_pending_proposal", "clear_pending_proposal", "save_context_graph_relation"
                     )
                     val spokeRecently = aiBuf.length > 18 || (nowDone - lastAiSpokeAt) < 12000L
-                    if (spokeRecently && calls.isNotEmpty() && calls.all { it.second in hardMuteTools }) {
+                    val hasDashboard = calls.any { it.second == "open_meera_dashboard" }
+                    val repeatDashboard = hasDashboard && (nowDone - lastDashboardReturnAt) < 12000L
+                    val hasFinish = calls.any { it.second == "finish_mission" }
+                    if (hasDashboard) lastDashboardReturnAt = nowDone
+                    if (repeatDashboard || (spokeRecently && calls.isNotEmpty() && (hasFinish || calls.all { it.second in hardMuteTools }))) {
                         dropAudio = true
+                        suppressModelReplyUntil = nowDone + 5000L
                     }
                     toolResponseGraceUntil = nowDone + 1800L
                     toolConfirmProtectUntil = nowDone + 6500L
@@ -1182,7 +1191,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         MeeraDebugLog.log("LIVE_TOOL", "$name args=$args -> ${it.rawDataForAi.take(100)}")
                     }
                     _ui.update { it.copy(lastToolStatus = "⚡ $name") }
-                    val alreadySpoke = aiBuf.length > 18
+                    val alreadySpoke = aiBuf.length > 18 || (System.currentTimeMillis() - lastAiSpokeAt) < 12000L
                     val isScreenActionTool = name in setOf(
                         "open_app", "tap_element", "screen_action", "tap_coordinates",
                         "navigate_to_app_home", "dismiss_popup_or_overlay",
@@ -1203,12 +1212,15 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     val payload = baseData + suffix
                     val nowDone = System.currentTimeMillis()
                     val hardMuteTools = setOf(
-                        "finish_mission", "save_pending_proposal",
-                        "clear_pending_proposal", "save_context_graph_relation"
+                        "finish_mission", "mark_step_done", "open_meera_dashboard",
+                        "save_pending_proposal", "clear_pending_proposal", "save_context_graph_relation"
                     )
                     val spokeRecently = aiBuf.length > 18 || (nowDone - lastAiSpokeAt) < 12000L
-                    if (spokeRecently && name in hardMuteTools) {
+                    val repeatDashboard = name == "open_meera_dashboard" && (nowDone - lastDashboardReturnAt) < 12000L
+                    if (name == "open_meera_dashboard") lastDashboardReturnAt = nowDone
+                    if (repeatDashboard || (spokeRecently && name in hardMuteTools)) {
                         dropAudio = true
+                        suppressModelReplyUntil = nowDone + 5000L
                     }
                     toolResponseGraceUntil = nowDone + 1800L
                     toolConfirmProtectUntil = nowDone + 6500L
@@ -1243,6 +1255,10 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             }
             userBuf.clear(); aiBuf.clear()
             if (activeToolsInFlight.get() == 0) toolCalledThisTurn = false
+            val inSuppressedWindow = System.currentTimeMillis() < suppressModelReplyUntil
+            if (inSuppressedWindow && finishedAiText.isBlank()) {
+                suppressModelReplyUntil = 0L
+            }
             liveTurnOpen = false; newUserTurn = true; dropAudio = false
         }
 
