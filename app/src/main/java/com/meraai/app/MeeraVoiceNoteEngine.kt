@@ -70,14 +70,6 @@ object MeeraVoiceNoteEngine {
             )
         }
 
-        val bgId = MeeraBackgroundMonitor.startTask(
-            title = "Voice Note: ${cleanRecipient.ifBlank { "Saved Note" }}",
-            category = "AI Voice Note",
-            modelUsed = prefs.ttsModel.ifBlank { Cfg.TTS_MODELS.first() },
-            initialStep = "मीरा की आवाज़ में वॉइस नोट तैयार हो रहा है...",
-            initialPercent = 25
-        )
-
         return try {
             val rest = GeminiRest(vnHttp) { prefs.getTaskApiKey() }
             val pcm = runBlocking {
@@ -90,7 +82,6 @@ object MeeraVoiceNoteEngine {
                 )
             }
             if (pcm.isEmpty()) {
-                MeeraBackgroundMonitor.completeTask(bgId, false, "ऑडियो जनरेट नहीं हो पाया")
                 return ToolExecutionResult(
                     true, "create_voice_note",
                     "वॉइस नोट की आवाज़ अभी बन नहीं पाई, कृपया एक बार फिर कोशिश करें।",
@@ -126,7 +117,6 @@ object MeeraVoiceNoteEngine {
             )
             pendingDraft = draft
 
-            MeeraBackgroundMonitor.updateProgress(bgId, 75, "प्रीव्यू चलाया जा रहा है (${String.format(Locale.US, "%.1f", durationSec)}s)...")
             playPreviewBlocking(pcm, durationMs)
 
             val recLabel = if (cleanRecipient.isNotBlank()) cleanRecipient else "मोबाइल"
@@ -135,7 +125,6 @@ object MeeraVoiceNoteEngine {
                 "• स्क्रिप्ट: \"$cleanScript\"\n" +
                 "• सेव पाथ: $downloadsPath"
             MeeraAgentFactory.onDeliverToChat?.invoke("AI Voice Note", chatCard)
-            MeeraBackgroundMonitor.completeTask(bgId, true, "प्रीव्यू पूरा — भेजने की पुष्टि बाकी ($fileName)")
 
             val askTarget = if (cleanRecipient.isNotBlank()) "$cleanRecipient को" else "इसे"
             ToolExecutionResult(
@@ -147,7 +136,6 @@ object MeeraVoiceNoteEngine {
             )
         } catch (e: Exception) {
             MeeraDebugLog.log("VOICE_NOTE", "create failed: ${e.message}")
-            MeeraBackgroundMonitor.completeTask(bgId, false, "एरर: ${e.message}")
             ToolExecutionResult(
                 true, "create_voice_note",
                 "वॉइस नोट बनाने में थोड़ी दिक्कत आई, कृपया दोबारा बोलें।",

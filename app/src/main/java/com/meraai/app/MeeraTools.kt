@@ -909,7 +909,7 @@ object MeeraTools {
 
     private val SCREEN_AFTER_TOOLS = setOf(
         "open_app", "tap_element", "screen_action", "tap_coordinates",
-        "set_mission_plan", "replan_mission", "recover_stuck_step", "dismiss_popup_or_overlay", "wait_for_screen_text",
+        "replan_mission", "recover_stuck_step", "dismiss_popup_or_overlay", "wait_for_screen_text",
         "play_or_search", "youtube_search_and_play",
         "whatsapp_message", "whatsapp_send_in_open_chat"
     )
@@ -1146,7 +1146,7 @@ object MeeraTools {
                 playOrSearchMedia(ctx, q, platform, autoPlay = autoPlay)
             }
             "set_mission_plan" -> {
-                MeeraMission.set(args.optString("steps", ""))
+                MeeraMission.set(args.optString("steps", ""), trackInMonitor = false)
                 ToolExecutionResult(true, name, "", "VERIFIED_SUCCESS: Plan saved.\n" + MeeraMission.status() + "\nStart the first pending step immediately. Do not wait for the user.")
             }
             "mark_step_done" -> {

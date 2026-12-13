@@ -663,6 +663,7 @@ $systemArchitectureBlock
    - If the user's request has 2 or more steps or apps, FIRST call `set_mission_plan` with clear numbered steps, then execute them one by one.
    - After each step is genuinely verified on the NEW SCREEN, call `mark_step_done`.
    - If a step fails or an obstacle appears, use `replan_mission` to adjust the plan or `recover_stuck_step` to auto-dismiss popups, scroll-search, or visually locate the target.
+   - APP EXPLORATION RULE: When Rahul asks to explore an app or its features (e.g. "WhatsApp ke 2-3 features explore karo"), NEVER bounce back to dashboard right after `open_app`! Actually tap and inspect 2 to 3 different tabs/options (such as Updates/Status, Calls, Communities, or Settings) using `tap_element` before calling `open_meera_dashboard`.
    - When all steps are done, call `open_meera_dashboard` (if returning) or `finish_mission` FIRST silently, then give ONE short spoken report ONCE. NEVER call `open_meera_dashboard` or `finish_mission` twice.
 10b. STAY IN THE APP UNTIL THE WORK IS REALLY DONE:
    - If the user only says "open X", open it, say ONE short line that it is open, and STOP there. Stay in that app.

@@ -713,7 +713,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         val plan = rest.generatePlan(text, initialScreen)
         if (plan.isEmpty()) return ToolExecutionResult(false)
 
-        MeeraMission.set(plan.joinToString("\n"))
+        MeeraMission.set(plan.joinToString("\n"), trackInMonitor = false)
         var stepIdx = 0
         var executedCount = 0
         var consecutiveFailures = 0
