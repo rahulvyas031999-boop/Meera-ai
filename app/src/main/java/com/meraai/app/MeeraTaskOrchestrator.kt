@@ -318,7 +318,7 @@ object MeeraTaskOrchestrator {
             MeeraMission.set(plan.joinToString("\n"), trackInMonitor = false)
 
             val goalLow = job.goal.lowercase()
-            val requiresCommentOrMsg = listOf("comment", "कमेंट", "टिप्पणी", "message", "मैसेज", "reply", "रिप्लाई").any { goalLow.contains(it) }
+            val requiresCommentOrMsg = Regex("""(\bcomment(s|ing)?\b|\bmessage(s)?\b|\breply\b|कमेंट|टिप्पणी|मैसेज|रिप्लाई)""").containsMatchIn(goalLow)
             var textTypedOrPasted = false
             var commentOrMsgVerified = false
             var stepIdx = 0

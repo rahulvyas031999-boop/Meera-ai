@@ -160,11 +160,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         }
         MeeraBackgroundMonitor.onTaskCompleted = { rec ->
             val announceCategories = setOf(
-                "WhatsApp Connector",
                 "Hydrogen Coding Engine",
-                "Custom Sub-Agent",
-                "Hydrogen Direct",
-                "Live Info Panel",
                 "Hydrogen Auto-Queue"
             )
             if (rec.category in announceCategories && active) {
@@ -1125,17 +1121,24 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         }
                         _ui.update { it.copy(lastToolStatus = "⚡ $name") }
                         val alreadySpoke = aiBuf.length > 18
+                        val isScreenActionTool = name in setOf(
+                            "open_app", "tap_element", "screen_action", "tap_coordinates",
+                            "navigate_to_app_home", "dismiss_popup_or_overlay",
+                            "wait_for_screen_text", "read_screen", "recover_stuck_step", "replan_mission"
+                        )
                         val isSilentBookkeeping = name in setOf(
                             "save_pending_proposal", "clear_pending_proposal",
                             "save_context_graph_relation", "set_mission_plan",
-                            "mark_step_done", "create_or_edit_file"
+                            "mark_step_done", "finish_mission", "open_meera_dashboard",
+                            "create_or_edit_file", "dispatch_ui_task", "dispatch_background_task"
                         )
-                        val suffix = if (alreadySpoke && isSilentBookkeeping) {
-                            "\n[SILENT_ACK: You ALREADY spoke your reply before calling `$name`. Do NOT speak again or repeat your previous sentence—wait silently for Rahul.]"
-                        } else {
-                            "\n[SPEAK_ONCE: Reply calmly in ONE short sentence only; never repeat anything you already said.]"
+                        val baseData = res.rawDataForAi.ifBlank { res.spokenReply }
+                        val suffix = when {
+                            isScreenActionTool -> if (baseData.contains("NEW SCREEN AFTER ACTION:")) "" else "\n[NO_REPEAT: Continue silently to the next step; never repeat anything you already said.]"
+                            alreadySpoke && isSilentBookkeeping -> "\n[SILENT_ACK: You ALREADY spoke your reply before calling `$name`. Do NOT speak again or repeat your previous sentence—wait silently for Rahul.]"
+                            else -> "\n[SPEAK_ONCE: Reply calmly in ONE short sentence only; never repeat anything you already said.]"
                         }
-                        val payload = res.rawDataForAi.ifBlank { res.spokenReply } + suffix
+                        val payload = baseData + suffix
                         batchedResponses.add(Triple(id, name, payload))
                     }
                     val nowDone = System.currentTimeMillis()
@@ -1158,17 +1161,24 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     }
                     _ui.update { it.copy(lastToolStatus = "⚡ $name") }
                     val alreadySpoke = aiBuf.length > 18
+                    val isScreenActionTool = name in setOf(
+                        "open_app", "tap_element", "screen_action", "tap_coordinates",
+                        "navigate_to_app_home", "dismiss_popup_or_overlay",
+                        "wait_for_screen_text", "read_screen", "recover_stuck_step", "replan_mission"
+                    )
                     val isSilentBookkeeping = name in setOf(
                         "save_pending_proposal", "clear_pending_proposal",
                         "save_context_graph_relation", "set_mission_plan",
-                        "mark_step_done", "create_or_edit_file"
+                        "mark_step_done", "finish_mission", "open_meera_dashboard",
+                        "create_or_edit_file", "dispatch_ui_task", "dispatch_background_task"
                     )
-                    val suffix = if (alreadySpoke && isSilentBookkeeping) {
-                        "\n[SILENT_ACK: You ALREADY spoke before calling `$name`. Do NOT repeat—wait silently for Rahul.]"
-                    } else {
-                        "\n[SPEAK_ONCE: Confirm briefly in ONE short sentence only; do not repeat.]"
+                    val baseData = res.rawDataForAi.ifBlank { res.spokenReply }
+                    val suffix = when {
+                        isScreenActionTool -> if (baseData.contains("NEW SCREEN AFTER ACTION:")) "" else "\n[NO_REPEAT: Continue silently to the next step; never repeat anything you already said.]"
+                        alreadySpoke && isSilentBookkeeping -> "\n[SILENT_ACK: You ALREADY spoke before calling `$name`. Do NOT repeat—wait silently for Rahul.]"
+                        else -> "\n[SPEAK_ONCE: Confirm briefly in ONE short sentence only; do not repeat.]"
                     }
-                    val payload = res.rawDataForAi.ifBlank { res.spokenReply } + suffix
+                    val payload = baseData + suffix
                     val nowDone = System.currentTimeMillis()
                     toolResponseGraceUntil = nowDone + 1800L
                     toolConfirmProtectUntil = nowDone + 6500L

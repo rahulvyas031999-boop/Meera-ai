@@ -446,9 +446,9 @@ class MeeraIncomingCallActivity : ComponentActivity() {
 
         scope.launch {
             var spokeWithGemini = false
-            if (prefs.apiKey.isNotBlank()) {
+            if (prefs.getTaskApiKey().isNotBlank()) {
                 try {
-                    val rest = GeminiRest(http) { prefs.apiKey }
+                    val rest = GeminiRest(http) { prefs.getTaskApiKey() }
                     val pcm = rest.tts(reminderSpeech, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
                     val p = PcmPlayer()
                     player = p

@@ -851,7 +851,7 @@ object MeeraTools {
         funcs.put(
             JSONObject()
                 .put("name", "dispatch_ui_task")
-                .put("description", "Dispatch a multi-step phone screen/Accessibility task (like YouTube video + comment, WhatsApp message, Instagram search) to Meera's Serial FIFO UI Worker Queue so you remain 100% FREE to keep chatting naturally with Rahul while the UI worker executes it step-by-step with shared memory and tools.")
+                .put("description", "EXPLICIT-ONLY: Do NOT call this tool automatically! Call ONLY when Rahul explicitly asks to send a screen task to the UI Worker / background worker (e.g. 'UI worker ko kaam do', 'worker se karwao'). By default, execute ALL phone/app/WhatsApp/YouTube/Settings tasks directly yourself using live screen tools.")
                 .put("parameters", JSONObject().put("type", "OBJECT")
                     .put("properties", JSONObject()
                         .put("goal", JSONObject().put("type", "STRING").put("description", "Clear description of the phone screen task to execute"))
@@ -908,7 +908,7 @@ object MeeraTools {
                 rawDataForAi = res.rawDataForAi +
                     reflectionNote +
                     "\nNEW SCREEN AFTER ACTION:\n" + screen +
-                    "\nIf the user's overall task is NOT finished yet, immediately call the next tool SILENTLY (prefer tap_element with the #id) with ZERO spoken narration—do NOT comment on searches/buttons/taps aloud; only speak after the entire task is done or if stuck." + MeeraMission.extraContext(svc.getActivePackage())
+                    "\nIf the user's overall task is NOT finished yet, immediately call the next tool (prefer tap_element with the #id). Stay COMPLETELY SILENT during taps unless Rahul explicitly asked for live commentary/exploration (in which case give at most 1 brief non-repeating observation per new screen, NEVER repeating the same tab/element twice)." + MeeraMission.extraContext(svc.getActivePackage())
             )
         } catch (_: Exception) { res }
     }
@@ -1802,7 +1802,7 @@ object MeeraTools {
     /** Direct Voice Router with Strict Scroll Guard & Smart Intent Separation */
     private fun classifySwitchIntent(ctx: Context, text: String): String {
         return try {
-            val key = Prefs(ctx).apiKey
+            val key = Prefs(ctx).getTaskApiKey()
             if (key.isBlank()) return "not_switch"
             val prompt = "A voice assistant app has personalities (Meera, Jarvis, Rudra), a Girlfriend mode, and two engine modes (LIVE and MODULAR). " +
                 "Decide what the user's sentence means. Answer with exactly one word: " +
