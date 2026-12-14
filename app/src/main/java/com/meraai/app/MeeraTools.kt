@@ -952,6 +952,29 @@ object MeeraTools {
         }
     }
 
+    /** Layer 3 Self-App Guard: External app task chalte samay Meera ke khud ke UI par galti se tap rokta hai */
+    private fun enforceSelfAppGuard(ctx: Context, svc: MeeraAccessibilityService?, actionLabel: String): ToolExecutionResult? {
+        if (svc == null) return null
+        val curPkg = svc.getActivePackage()
+        val expectedPkg = MeeraMission.getExpectedExternalPkg()
+        if (curPkg == ctx.packageName && expectedPkg.isNotBlank() && expectedPkg != ctx.packageName) {
+            MeeraDebugLog.log("GUARD", "SELF_APP_GUARD blocked '$actionLabel' on ${ctx.packageName}; restoring $expectedPkg")
+            try {
+                val launch = ctx.packageManager.getLaunchIntentForPackage(expectedPkg)
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    ctx.startActivity(launch)
+                    try { Thread.sleep(850) } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {}
+            return ToolExecutionResult(
+                true, "self_app_guard", "",
+                "BLOCKED_WRONG_APP: Meera AI's own screen was active instead of '$expectedPkg'. Refused to perform '$actionLabel' on Meera's own tabs/UI and restored '$expectedPkg' to foreground. Inspect the NEW SCREEN below before tapping."
+            )
+        }
+        return null
+    }
+
     private fun executeFunctionCallInner(ctx: Context, name: String, args: JSONObject): ToolExecutionResult {
         return when (name) {
             "open_meera_dashboard" -> {
@@ -961,6 +984,7 @@ object MeeraTools {
                 val intent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
                 if (intent != null) {
                     MeeraMission.clear(ctx)
+                    MeeraMission.clearExpectedExternalPkg()
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
                     ctx.startActivity(intent)
                     ToolExecutionResult(true, name, "ठीक है चलो, वापस डैशबोर्ड पर आ गई हूँ!", "VERIFIED_SUCCESS: Returned to Meera Home Dashboard and mission closed automatically. Do NOT call open_meera_dashboard or finish_mission again.")
@@ -983,17 +1007,43 @@ object MeeraTools {
             }
             "tap_coordinates" -> {
                 val x = args.optDouble("x", -1.0).toFloat(); val y = args.optDouble("y", -1.0).toFloat()
+                val svcCoord = MeeraAccessibilityService.instance
+                enforceSelfAppGuard(ctx, svcCoord, "tap_coordinates($x,$y)")?.let { return it }
                 if (x < 0 || y < 0) ToolExecutionResult(true, name, "Sahi coordinates batao.", "ERROR")
                 else {
-                    val ok = MeeraAccessibilityService.instance?.tapCoordinates(x, y) == true
+                    val ok = svcCoord?.tapCoordinates(x, y) == true
                     ToolExecutionResult(true, name, if (ok) "($x, $y) par tap kar diya." else "Tap fail hua.", if (ok) "VERIFIED_SUCCESS: Tapped at $x, $y" else "FAILED")
                 }
             }
             "open_app" -> {
                 val appName = args.optString("app_name", "").trim()
+                val wantsSelf = appName.lowercase().let { it.contains("meera") || it.contains("मीरा") || it.contains("dashboard") }
                 val ok = openAppByName(ctx, appName)
-                if (ok) ToolExecutionResult(true, name, "$appName खोल दिया है! बताओ इसमें आगे क्या करना है?", "SUCCESS: Opened app $appName")
-                else ToolExecutionResult(true, name, "फोन में $appName नाम का ऐप नहीं मिला।", "ERROR: App $appName not found on device")
+                if (ok) {
+                    if (wantsSelf) {
+                        MeeraMission.clearExpectedExternalPkg()
+                    } else {
+                        val svcOpen = MeeraAccessibilityService.instance
+                        val fgPkg = svcOpen?.getActivePackage().orEmpty()
+                        if (fgPkg.isNotBlank() && fgPkg != ctx.packageName) {
+                            MeeraMission.setExpectedExternalPkg(fgPkg)
+                            // Layer 1 Clean-Slate Reset: Agar app kisi purani chat ya deep sub-screen mein khula ho to main screen par layein
+                            val isResetTarget = fgPkg.contains("whatsapp") || fgPkg.contains("youtube") ||
+                                fgPkg.contains("instagram") || fgPkg.contains("telegram")
+                            if (isResetTarget && svcOpen != null) {
+                                svcOpen.waitForScreenSettle(650L)
+                                val preScr = svcOpen.readScreenElements(35, updateCache = false)
+                                val hasTopBack = preScr.contains("[TopNavBack]")
+                                val hasMainTabs = preScr.contains("Chats") || preScr.contains("Updates") || preScr.contains("Communities") || preScr.contains("Subscriptions")
+                                if (hasTopBack && !hasMainTabs) {
+                                    val resetStatus = svcOpen.navigateToAppMainScreen(false)
+                                    MeeraDebugLog.log("GUARD", "Clean-slate reset on $fgPkg -> $resetStatus")
+                                }
+                            }
+                        }
+                    }
+                    ToolExecutionResult(true, name, "$appName खोल दिया है! बताओ इसमें आगे क्या करना है?", "SUCCESS: Opened app $appName")
+                } else ToolExecutionResult(true, name, "फोन में $appName नाम का ऐप नहीं मिला।", "ERROR: App $appName not found on device")
             }
             "read_screen" -> {
                 val svc = MeeraAccessibilityService.instance
@@ -1013,6 +1063,7 @@ object MeeraTools {
                     val id = args.optInt("id", -1)
                     val text = args.optString("text", "").trim()
                     val label = if (id > 0) "#$id" else text
+                    enforceSelfAppGuard(ctx, svc, "tap_element($label)")?.let { return it }
                     val sig = svc.getScreenSignature()
                     if (MeeraMission.isActionBlacklisted(sig, id, text)) {
                         // HARD GUARD: एक ही गलत बटन को बार-बार टैप करने से रोकें!
@@ -1061,6 +1112,9 @@ object MeeraTools {
                 if (svc == null) {
                     ToolExecutionResult(true, name, "यह काम करने के लिए कृपया Accessibility परमिशन ऑन करें।", "ERROR: Accessibility Service OFF")
                 } else {
+                    if (act != "home") {
+                        enforceSelfAppGuard(ctx, svc, "screen_action($act:$target)")?.let { return it }
+                    }
                     val sig = svc.getScreenSignature()
                     if (act == "click" && target.isNotBlank() && MeeraMission.isActionBlacklisted(sig, -1, target)) {
                         svc.performSystemAction("scroll_down")
@@ -3060,6 +3114,7 @@ object MeeraTools {
                 }
             }
 
+            MeeraMission.setExpectedExternalPkg(waPkg)
             MeeraOverlayService.stop(ctx)
             ctx.startActivity(share)
             val svc = MeeraAccessibilityService.instance
@@ -3093,7 +3148,7 @@ object MeeraTools {
                     "WHATSAPP_SHARE_OPENED: $countTag$missingNote. " +
                         "TARGET RECIPIENT: '$recipient'. " +
                         "SILENT EXECUTION MODE: DO NOT narrate taps/searches aloud! Immediately call `tap_element` / `screen_action` silently to finish sending: " +
-                        "(1) If '$recipient' is visible below, tap that row. Otherwise tap Search, type '$recipient', then tap the matching contact/group row right below the search box. " +
+                        "(1) STRICT RECIPIENT LOCK: NEVER tap an unrelated top chat! Only tap a row whose visible name or phone digits clearly match '$recipient'; otherwise tap Search, type '$recipient', and verify the matching contact/group row before tapping. " +
                         "(2) Tap the green Send/Next button. (3) If a confirmation/preview screen appears, tap Send again. Speak ONCE only AFTER sending finishes.\n\n" +
                         "CURRENT WHATSAPP SCREEN ELEMENTS:\n$liveScreen"
                 )
@@ -3435,6 +3490,30 @@ object MeeraMission {
     @Volatile private var lastReplanReason = ""
     @Volatile private var updatedAt = 0L
     @Volatile private var lastGuidePkg = ""
+    @Volatile private var expectedExternalPkg = ""
+    @Volatile private var expectedPkgSetAt = 0L
+
+    @Synchronized fun setExpectedExternalPkg(pkg: String) {
+        val clean = pkg.trim()
+        if (clean.isNotBlank()) {
+            expectedExternalPkg = clean
+            expectedPkgSetAt = System.currentTimeMillis()
+        }
+    }
+
+    @Synchronized fun clearExpectedExternalPkg() {
+        expectedExternalPkg = ""
+        expectedPkgSetAt = 0L
+    }
+
+    @Synchronized fun getExpectedExternalPkg(): String {
+        if (expectedExternalPkg.isBlank()) return ""
+        if (System.currentTimeMillis() - expectedPkgSetAt > 5 * 60_000L) {
+            expectedExternalPkg = ""
+            return ""
+        }
+        return expectedExternalPkg
+    }
 
     private fun alive() = steps.isNotEmpty() && (System.currentTimeMillis() - updatedAt) < 30 * 60_000L
 

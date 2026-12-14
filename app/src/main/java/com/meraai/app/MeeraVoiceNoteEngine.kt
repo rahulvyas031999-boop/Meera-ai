@@ -241,6 +241,7 @@ object MeeraVoiceNoteEngine {
                     setPackage(waPkg)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
+                MeeraMission.setExpectedExternalPkg(waPkg)
                 ctx.startActivity(waIntent)
                 pendingDraft = null
 
@@ -272,12 +273,16 @@ object MeeraVoiceNoteEngine {
         return try {
             Thread.sleep(1150)
             svc.waitForScreenSettle(900L)
+            if (!svc.getActivePackage().contains("whatsapp", ignoreCase = true)) {
+                MeeraDebugLog.log("VOICE_NOTE", "STRICT_RECIPIENT_LOCK: active pkg is not WhatsApp; aborting auto-send")
+                return false
+            }
             val scr0 = svc.readScreenElements(70)
             val low0 = scr0.lowercase(Locale.US)
 
             if (low0.contains("send to") || low0.contains("search") || low0.contains("खोजें") || low0.contains("frequently contacted")) {
                 var picked = false
-                if (displayName.isNotBlank() && low0.contains(displayName.lowercase(Locale.US))) {
+                if (displayName.isNotBlank() && (low0.contains(displayName.lowercase(Locale.US)) || (phone.length >= 10 && scr0.replace(Regex("[^0-9]"), "").contains(phone.takeLast(10))))) {
                     picked = tapBestContactRow(svc, scr0, displayName, phone)
                 }
                 if (!picked) {
@@ -286,23 +291,29 @@ object MeeraVoiceNoteEngine {
                         Thread.sleep(400)
                         svc.inputText(searchQuery, autoSend = false)
                         Thread.sleep(850)
+                        if (!svc.getActivePackage().contains("whatsapp", ignoreCase = true)) return false
                         val scr1 = svc.readScreenElements(70)
                         picked = tapBestContactRow(svc, scr1, displayName, phone)
                     }
                 }
-                if (!picked) return false
+                if (!picked) {
+                    MeeraDebugLog.log("VOICE_NOTE", "STRICT_RECIPIENT_LOCK: no verified match for '$displayName' ($phone); refusing blind tap")
+                    return false
+                }
                 Thread.sleep(450)
+                if (!svc.getActivePackage().contains("whatsapp", ignoreCase = true)) return false
                 val nextClicked = svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("Next") || svc.clickByText("भेजें")
                 if (!nextClicked) return false
                 Thread.sleep(700)
             }
 
+            if (!svc.getActivePackage().contains("whatsapp", ignoreCase = true)) return false
             val scr2 = svc.readScreenElements(50).lowercase(Locale.US)
             if (scr2.contains("send") || scr2.contains("भेजें") || scr2.contains("add a caption")) {
                 svc.clickByText("Send") || svc.clickByText("भेजें") || svc.clickWhatsAppSendButton()
                 Thread.sleep(500)
             }
-            MeeraDebugLog.log("VOICE_NOTE", "Native WhatsApp auto-send finished for '$displayName'")
+            MeeraDebugLog.log("VOICE_NOTE", "Native WhatsApp auto-send finished with STRICT_RECIPIENT_LOCK for '$displayName'")
             true
         } catch (e: Exception) {
             MeeraDebugLog.log("VOICE_NOTE", "Native auto-send fallback: ${e.message}")
@@ -313,9 +324,9 @@ object MeeraVoiceNoteEngine {
     private fun tapBestContactRow(svc: MeeraAccessibilityService, screenDump: String, displayName: String, phone: String): Boolean {
         val last10 = phone.takeLast(10)
         val last5 = phone.takeLast(5)
-        val nameLow = displayName.lowercase(Locale.US)
+        val nameLow = displayName.lowercase(Locale.US).trim()
+        val nameTokens = nameLow.split(Regex("\\s+")).filter { it.length >= 2 }
         val rowRegex = Regex("^#(\\d+)\\s+\\[([^\\]]+)\\]\\s+(.*?)\\s+@(\\d+),(\\d+)\\s+(\\d+)x(\\d+)")
-        var firstFallbackId = -1
         for (line in screenDump.lines()) {
             val m = rowRegex.find(line.trim()) ?: continue
             val id = m.groupValues[1].toIntOrNull() ?: continue
@@ -328,17 +339,16 @@ object MeeraVoiceNoteEngine {
             val lLow = label.lowercase(Locale.US)
             if (lLow == "search" || lLow == "clear" || lLow == "back" || lLow == "send to..." || lLow == "frequently contacted" || lLow == "recent chats") continue
             val digitsOnly = label.replace(Regex("[^0-9]"), "")
-            val isMatch = (nameLow.length >= 2 && lLow.contains(nameLow)) ||
-                (last10.length == 10 && digitsOnly.contains(last10)) ||
-                (last5.length == 5 && digitsOnly.endsWith(last5))
-            if (isMatch) {
+            val fullNameMatch = nameLow.length >= 2 && lLow.contains(nameLow)
+            val allTokensMatch = nameTokens.size >= 2 && nameTokens.all { lLow.contains(it) }
+            val phoneMatch = (last10.length == 10 && digitsOnly.contains(last10)) ||
+                (last10.length < 10 && last5.length == 5 && digitsOnly.endsWith(last5))
+            if (fullNameMatch || allTokensMatch || phoneMatch) {
                 return svc.tapElementById(id)
             }
-            if (firstFallbackId < 0 && y in 220..560) {
-                firstFallbackId = id
-            }
         }
-        return if (firstFallbackId > 0) svc.tapElementById(firstFallbackId) else false
+        // STRICT_RECIPIENT_LOCK: Never blindly tap an unmatched top row!
+        return false
     }
 
     private fun playPreviewBlocking(pcm: ByteArray, durationMs: Long) {

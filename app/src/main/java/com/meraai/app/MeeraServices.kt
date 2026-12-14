@@ -628,13 +628,29 @@ class MeeraAccessibilityService : AccessibilityService() {
     fun navigateToAppMainScreen(wantSearchReady: Boolean = false): String {
         val startPkg = getActivePackage()
         if (startPkg.isBlank()) return "NO_ACTIVE_APP"
+        if (startPkg == packageName) return "ALREADY_IN_MEERA_SELF"
+
+        fun restoreTargetApp(): Boolean {
+            return try {
+                val launch = packageManager.getLaunchIntentForPackage(startPkg) ?: return false
+                launch.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                startActivity(launch)
+                try { Thread.sleep(850) } catch (_: Exception) {}
+                waitForScreenSettle(700L)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(1000)
 
         for (step in 1..4) {
             val root = rootInActiveWindow ?: break
             val curPkg = getActivePackage()
             if (curPkg.isNotBlank() && curPkg != startPkg) {
-                // अगर गलती से ऐप के बाहर आ गए तो तुरंत उस ऐप को वापस खोलें
-                break
+                restoreTargetApp()
+                return "RESTORED_APP_BOUNDARY:$startPkg"
             }
 
             // 1. अगर हम सिर्फ़ Search चाहते हैं और Search पहले से स्क्रीन पर मौजूद है, तो बैक जाने की ज़रूरत नहीं!
@@ -654,23 +670,37 @@ class MeeraAccessibilityService : AccessibilityService() {
                 ?: (if (startPkg.contains("whatsapp")) findExactNode(root, "Chats", requireClickable = true) else null)
 
             val beforeSig = getScreenSignature()
-            if (homeTab != null && performClickOnNode(homeTab)) {
-                waitForScreenSettle(900L)
-                if (!wantSearchReady && hasFloatingMiniplayer()) {
-                    dismissBlockingPopup()
+            if (homeTab != null) {
+                val rect = android.graphics.Rect()
+                homeTab.getBoundsInScreen(rect)
+                val isBottomNav = rect.top >= (screenH * 0.65f).toInt()
+                if (performClickOnNode(homeTab)) {
+                    waitForScreenSettle(850L)
+                    if (!wantSearchReady && hasFloatingMiniplayer()) {
+                        dismissBlockingPopup()
+                    }
+                    val afterHomeSig = getScreenSignature()
+                    if (afterHomeSig != beforeSig) return "REACHED_HOME_VIA_TAB (step $step)"
+                    // पहले से ही मुख्य Home/Chats टैब पर हैं — कभी Back दबाकर ऐप से बाहर न निकलें!
+                    if (isBottomNav) return "ALREADY_ON_MAIN_SCREEN"
                 }
-                val afterHomeSig = getScreenSignature()
-                if (afterHomeSig != beforeSig) return "REACHED_HOME_VIA_TAB (step $step)"
             }
 
-            // 4. वरना ऊपर का Back/Close आइकॉन दबाएँ या सिस्टम Back करें
+            // 4. वरना ऊपर का Back/Close आइकॉन दबाएँ या सिस्टम Back करें (Package Boundary Lock के साथ)
             if (!clickTopBackOrCloseIcon()) {
                 performGlobalAction(GLOBAL_ACTION_BACK)
             }
-            waitForScreenSettle(950L)
+            waitForScreenSettle(900L)
+
+            val postPkg = getActivePackage()
+            if (postPkg.isNotBlank() && postPkg != startPkg) {
+                MeeraDebugLog.log("GUARD", "Package boundary exited $startPkg -> $postPkg at step $step; restoring $startPkg")
+                restoreTargetApp()
+                return "RESTORED_APP_BOUNDARY:$startPkg"
+            }
+
             val afterBackSig = getScreenSignature()
             if (afterBackSig == beforeSig) {
-                // स्क्रीन अब और पीछे नहीं जा रही यानी हम मुख्य स्क्रीन पर हैं
                 return "AT_ROOT_SCREEN"
             }
         }
