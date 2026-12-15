@@ -94,6 +94,7 @@ object Cfg {
 
     @Volatile var outputVolumePercent: Int = 100
     @Volatile var overlayEnabled: Boolean = true
+    @Volatile var autoLiveVisionAssist: Boolean = true
     @Volatile var preferredTaskModel: String = "AUTO"
 
     val TASK_MODEL_OPTIONS = listOf(
@@ -344,6 +345,13 @@ class Prefs(ctx: Context) {
         set(v) {
             Cfg.overlayEnabled = v
             sp.edit().putBoolean("edge_overlay_enabled", v).apply()
+        }
+
+    var autoLiveVisionAssist: Boolean
+        get() = sp.getBoolean("auto_live_vision_assist", true).also { Cfg.autoLiveVisionAssist = it }
+        set(v) {
+            Cfg.autoLiveVisionAssist = v
+            sp.edit().putBoolean("auto_live_vision_assist", v).apply()
         }
 
     var taskModel: String
