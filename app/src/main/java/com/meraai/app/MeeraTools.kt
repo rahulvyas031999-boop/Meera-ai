@@ -1464,17 +1464,32 @@ object MeeraTools {
                 val fq = args.optString("file_query", "latest").trim()
                 val title = args.optString("file_title", "").trim()
                 val appCtx = ctx.applicationContext
-                Thread({
-                    val res = MeeraFileStudio.createOrEditFile(appCtx, fmt, inst, fq, title)
-                    val ok = res.rawDataForAi.startsWith("VERIFIED_SUCCESS")
-                    val label = "AI File Studio (${fmt.uppercase()})"
-                    MeeraTaskOrchestrator.onTaskUpdate?.invoke(label, ok, res.spokenReply.ifBlank { res.rawDataForAi })
-                }, "meera-file-studio-bg").start()
-                ToolExecutionResult(
-                    true, name,
-                    "ठीक है राहुल, मैंने आपकी $fmt फ़ाइल बैकग्राउंड में बनानी शुरू कर दी है। तैयार होते ही मैं आपको बता दूँगी—तब तक आप आराम से बात कर सकते हैं!",
-                    "VERIFIED_SUCCESS: Dispatched $fmt file generation to background worker. If you ALREADY told Rahul you are starting it, DO NOT repeat—stay silent; otherwise confirm in 1 very short sentence."
-                )
+                val alreadyRunning = MeeraBackgroundMonitor.tasks.value.firstOrNull {
+                    it.category == "AI File Studio" &&
+                        it.status == "RUNNING" &&
+                        (System.currentTimeMillis() - it.updatedAtMs) < 95_000L
+                }
+                if (alreadyRunning != null) {
+                    ToolExecutionResult(
+                        true, name,
+                        "अरे राहुल, आपकी फ़ाइल अभी बन ही रही है (${alreadyRunning.percent}% हो गई है — ${alreadyRunning.currentStep})। बस कुछ सेकंड रुकिए!",
+                        "ALREADY_RUNNING: File Studio task #${alreadyRunning.id} is ALREADY running (${alreadyRunning.percent}% - ${alreadyRunning.currentStep}). Do NOT claim it is done; reassure Rahul calmly in 1 short sentence."
+                    )
+                } else {
+                    Thread({
+                        val res = MeeraFileStudio.createOrEditFile(appCtx, fmt, inst, fq, title)
+                        if (!res.rawDataForAi.startsWith("ALREADY_RUNNING")) {
+                            val ok = res.rawDataForAi.startsWith("VERIFIED_SUCCESS")
+                            val label = "AI File Studio (${fmt.uppercase()})"
+                            MeeraTaskOrchestrator.onTaskUpdate?.invoke(label, ok, res.spokenReply.ifBlank { res.rawDataForAi })
+                        }
+                    }, "meera-file-studio-bg").start()
+                    ToolExecutionResult(
+                        true, name,
+                        "ठीक है राहुल, मैंने आपकी $fmt फ़ाइल बनानी शुरू कर दी है—स्क्रीन पर लाइव प्रोग्रेस दिख रहा है, तैयार होते ही बता दूँगी!",
+                        "STARTED_IN_BACKGROUND_NOT_READY_YET: $fmt file generation has ONLY JUST STARTED (15%). The file DOES NOT EXIST YET! CRITICAL: NEVER say the file is ready/completed yet and NEVER call send_file_on_whatsapp yet! Only say in 1 short sentence that you have started generating it and will tell him once ready (or stay silent if you already said you are starting it)."
+                    )
+                }
             }
             "open_file_vault" -> {
                 MeeraFileVault.ensureLoaded(ctx)

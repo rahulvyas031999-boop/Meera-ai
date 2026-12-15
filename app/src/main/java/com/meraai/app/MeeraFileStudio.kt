@@ -27,13 +27,13 @@ import java.util.zip.ZipOutputStream
 
 object MeeraFileStudio {
     private val http = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .build()
 
     private val hydrogenHttp = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
     private data class AuditedTable(
@@ -786,11 +786,13 @@ object MeeraFileStudio {
                 .put("maxOutputTokens", 8192))
 
         val apiHost = "generativelanguage." + "googleapis.com"
-        val defaultQueue = if (sourceItem != null && (sourceItem.kind == "IMAGE" || sourceItem.kind == "PDF")) {
-            listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash", "gemini-flash-lite-latest")
-        } else {
-            listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.7-flash", "gemini-flash-lite-latest")
-        }
+        val defaultQueue = listOf(
+            "gemini-flash-lite-latest",
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-4-hydrogen",
+            "gemini-3.7-flash"
+        )
         val modelQueue = if (preferredModel.isNotBlank() && !preferredModel.equals("AUTO", true)) {
             (listOf(preferredModel) + defaultQueue).distinct()
         } else {

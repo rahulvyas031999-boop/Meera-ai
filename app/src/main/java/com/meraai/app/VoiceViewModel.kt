@@ -1205,7 +1205,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     toolConfirmProtectUntil = nowDone + 6500L
                     live?.sendToolResponses(batchedResponses)
                 } finally {
-                    liveProgressNudgeJob?.cancel()
+                    if (calls.none { it.second == "create_or_edit_file" }) liveProgressNudgeJob?.cancel()
                     activeToolsInFlight.addAndGet(-calls.size)
                 }
             }
