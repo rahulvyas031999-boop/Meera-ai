@@ -1127,14 +1127,42 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             _ui.update { it.copy(ai = aiBuf.toString().trim()) }
         }
 
+        private val liveUiSeqLock = Any()
+
         override fun onToolCallsBatch(calls: List<Triple<String, String, JSONObject>>) {
             toolCalledThisTurn = true
             activeToolsInFlight.addAndGet(calls.size)
             viewModelScope.launch(Dispatchers.IO) {
                 val batchedResponses = mutableListOf<Triple<String, String, String>>()
+                val heavyNames = setOf("create_or_edit_file", "generate_professional_code", "ask_hydrogen", "spawn_custom_agent", "run_whatsapp_rule")
+                val liveProgressNudgeJob = if (calls.any { it.second in heavyNames }) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        kotlinx.coroutines.delay(13_000L)
+                        if (active && prefs.mode == Mode.LIVE && live?.ready == true && st != VState.USER_SPEAKING && player?.busy != true) {
+                            val running = MeeraBackgroundMonitor.tasks.value.firstOrNull { it.status == "RUNNING" }
+                            if (running != null) {
+                                live?.sendClientText(
+                                    "[LIVE PROGRESS UPDATE: '${running.title}' is currently at ${running.percent}% (${running.currentStep}). Reassure Rahul warmly in ONE short, natural companion sentence like 'अरे राहुल, अभी आपकी फ़ाइल पर काम चल रहा है (${running.percent}% हो गया है), बस कुछ सेकंड और रुकिए!' — do NOT call any tools.]",
+                                    turnComplete = true
+                                )
+                            }
+                        }
+                    }
+                } else null
                 try {
+                    val uiSerializedNames = setOf(
+                        "open_app", "tap_element", "screen_action", "tap_coordinates",
+                        "navigate_to_app_home", "dismiss_popup_or_overlay",
+                        "recover_stuck_step", "send_file_on_whatsapp", "finish_mission"
+                    )
                     for ((id, name, args) in calls) {
-                        val res = MeeraTools.executeFunctionCall(appCtx, name, args).also {
+                        val res = if (name in uiSerializedNames) {
+                            synchronized(liveUiSeqLock) {
+                                MeeraTools.executeFunctionCall(appCtx, name, args)
+                            }
+                        } else {
+                            MeeraTools.executeFunctionCall(appCtx, name, args)
+                        }.also {
                             MeeraDebugLog.log("LIVE_TOOL", "$name args=$args -> ${it.rawDataForAi.take(100)}")
                         }
                         _ui.update { it.copy(lastToolStatus = "⚡ $name") }
@@ -1177,6 +1205,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     toolConfirmProtectUntil = nowDone + 6500L
                     live?.sendToolResponses(batchedResponses)
                 } finally {
+                    liveProgressNudgeJob?.cancel()
                     activeToolsInFlight.addAndGet(-calls.size)
                 }
             }

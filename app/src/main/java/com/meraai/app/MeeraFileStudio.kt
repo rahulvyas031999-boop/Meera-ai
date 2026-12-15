@@ -100,13 +100,27 @@ object MeeraFileStudio {
 
         val prefTaskModel = Prefs(ctx).taskModel
         val initialModelLabel = if (prefTaskModel != "AUTO") prefTaskModel else if (sourceItem?.kind == "IMAGE") "gemini-4-hydrogen" else "gemini-3.8-flash"
-        val taskId = MeeraBackgroundMonitor.startTask(
-            title = "File Studio ($fmt): ${instruction.take(36)}",
-            category = "AI File Studio",
-            modelUsed = initialModelLabel,
-            initialStep = "$initialModelLabel से डेटा और लेआउट तैयार हो रहा है...",
-            initialPercent = 15
-        )
+        val taskId = synchronized(MeeraFileStudio) {
+            val runningStudio = MeeraBackgroundMonitor.tasks.value.firstOrNull {
+                it.category == "AI File Studio" &&
+                    it.status == "RUNNING" &&
+                    (System.currentTimeMillis() - it.updatedAtMs) < 95_000L
+            }
+            if (runningStudio != null) {
+                return ToolExecutionResult(
+                    true, "create_or_edit_file",
+                    "अरे राहुल, आपकी वही फ़ाइल अभी बन ही रही है (${runningStudio.percent}% हो गई है — ${runningStudio.currentStep})। बस कुछ सेकंड रुकिए, तैयार होते ही बताती हूँ!",
+                    "ALREADY_RUNNING: AI File Studio task #${runningStudio.id} is ALREADY in progress (${runningStudio.percent}% - ${runningStudio.currentStep}). Do NOT start a duplicate file run; warmly reassure Rahul in 1 short sentence that it is already being generated."
+                )
+            }
+            MeeraBackgroundMonitor.startTask(
+                title = "File Studio ($fmt): ${instruction.take(36)}",
+                category = "AI File Studio",
+                modelUsed = initialModelLabel,
+                initialStep = "$initialModelLabel से डेटा और लेआउट तैयार हो रहा है...",
+                initialPercent = 15
+            )
+        }
 
         return try {
             val planResult = requestStructuredFilePlan(ctx, apiKey, fmt, instruction, sourceItem, prefTaskModel, taskId)

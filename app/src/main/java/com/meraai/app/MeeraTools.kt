@@ -1219,7 +1219,23 @@ object MeeraTools {
                 val missionLow = MeeraMission.status().lowercase()
                 val expectsSend = listOf("comment", "कमेंट", "send", "post", "reply", "message", "मैसेज").any { missionLow.contains(it) }
                 val svcNow = MeeraAccessibilityService.instance
-                if (!isExplicitFailure && expectsSend && svcNow != null && svcNow.hasUnsentDraftInOpenInput()) {
+                val activePkgLow = svcNow?.getActivePackage().orEmpty().lowercase()
+                val waStage2Pending = if (!isExplicitFailure && svcNow != null && activePkgLow.contains("whatsapp")) {
+                    val waScr = svcNow.readScreenElements(45).lowercase()
+                    waScr.contains("send to...") ||
+                        waScr.contains("frequently contacted") ||
+                        waScr.contains("add a caption") ||
+                        waScr.contains("कैप्शन") ||
+                        (waScr.contains("cancel") && waScr.contains("send")) ||
+                        (waScr.contains("रद्द") && waScr.contains("भेजें"))
+                } else false
+
+                if (!isExplicitFailure && waStage2Pending) {
+                    ToolExecutionResult(
+                        true, name, "",
+                        "BLOCKED_WHATSAPP_STAGE2_NOT_SENT: WhatsApp is STILL on the Share Picker / Caption Preview / Confirmation dialog! The file has NOT been sent yet! Tap the final Send button right now, verify you are inside the chat screen, and ONLY THEN call finish_mission."
+                    )
+                } else if (!isExplicitFailure && expectsSend && svcNow != null && svcNow.hasUnsentDraftInOpenInput()) {
                     ToolExecutionResult(
                         true, name, "",
                         "BLOCKED_UNSENT_DRAFT: Text is STILL sitting unsent inside an active input box on screen! Do NOT finish yet—tap the Send/Post icon next to the input box, verify the box clears, and then call finish_mission."
@@ -3139,9 +3155,70 @@ object MeeraTools {
                 }
 
                 Thread.sleep(400)
-                val liveScreen = svc.readScreenElements(50)
                 val missingNote = if (missingQueries.isNotEmpty()) " (Note: not found: ${missingQueries.joinToString(", ")})" else ""
                 val countTag = if (resolvedList.size > 1) "${resolvedList.size} files ($fileNamesLabel) loaded TOGETHER in ONE WhatsApp share" else "File '$fileNamesLabel' loaded on WhatsApp share"
+
+                // Deterministic Verified 2-Stage WhatsApp File Auto-Send (Picker -> Stage 1 Arrow -> Stage 2 Confirm/Caption Send)
+                val cleanRec = recipient.trim()
+                if (cleanRec.isNotBlank()) {
+                    val recLow = cleanRec.lowercase()
+                    val recDigits = cleanRec.filter { it.isDigit() }
+                    val isSelfTarget = recDigits.endsWith("9799032898") ||
+                        listOf("rahul", "राहुल", "my number", "मेरा नंबर", "yourself", "खुद").any { recLow.contains(it) }
+                    var picked = svc.clickWhatsAppShareRecipientRow(cleanRec, "", allowSelfChat = isSelfTarget)
+                    if (!picked) {
+                        val searchOpened = svc.clickByText("Search") || svc.clickByText("खोजें")
+                        if (searchOpened) {
+                            Thread.sleep(550)
+                            val searchQ = if (recDigits.length >= 7) recDigits.takeLast(10) else cleanRec
+                            svc.inputText(searchQ, autoSend = false)
+                            Thread.sleep(1300)
+                            picked = svc.clickWhatsAppShareRecipientRow(cleanRec, "", allowSelfChat = isSelfTarget)
+                        }
+                    }
+                    if (picked) {
+                        Thread.sleep(900)
+                        // Stage 1 Send: Green Send/Next FAB on "Send to..." picker
+                        val stage1 = svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें") || svc.clickByText("Next")
+                        if (stage1) {
+                            // Stage 2 Send: Handle Document Preview / Caption screen OR "Send <file> to <contact>?" confirm dialog
+                            for (attempt in 1..2) {
+                                Thread.sleep(1350)
+                                val midScr = svc.readScreenElements(45).lowercase()
+                                val stillPicker = midScr.contains("send to...") || midScr.contains("frequently contacted")
+                                if (stillPicker) break
+                                val onStage2 = midScr.contains("add a caption") ||
+                                    midScr.contains("कैप्शन") ||
+                                    (midScr.contains("cancel") && midScr.contains("send")) ||
+                                    (midScr.contains("रद्द") && midScr.contains("भेजें")) ||
+                                    (midScr.contains("send ") && !midScr.contains("type a message"))
+                                if (onStage2) {
+                                    svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
+                                } else {
+                                    break
+                                }
+                            }
+                            Thread.sleep(1100)
+                            val finalScr = svc.readScreenElements(40).lowercase()
+                            val verifiedSent = !finalScr.contains("send to...") &&
+                                !finalScr.contains("frequently contacted") &&
+                                !finalScr.contains("add a caption") &&
+                                !finalScr.contains("कैप्शन") &&
+                                !(finalScr.contains("cancel") && finalScr.contains("send"))
+                            if (verifiedSent) {
+                                MeeraDebugLog.log("WA_FILE", "VERIFIED_2STAGE_WA_SEND: '$fileNamesLabel' -> '$cleanRec'")
+                                return ToolExecutionResult(
+                                    true, "send_file_on_whatsapp",
+                                    "हो गया! मैंने $fileNamesLabel को '$cleanRec' पर WhatsApp से भेज दिया है और कन्फर्म भी कर लिया है।",
+                                    "VERIFIED_SUCCESS: Verified 2-stage WhatsApp send of '$fileNamesLabel' to '$cleanRec'$missingNote."
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Fallback to Live AI screen vision/tap if auto-send needs manual recipient confirmation
+                val liveScreen = svc.readScreenElements(50)
                 return ToolExecutionResult(
                     true, "send_file_on_whatsapp",
                     "",
@@ -3149,7 +3226,7 @@ object MeeraTools {
                         "TARGET RECIPIENT: '$recipient'. " +
                         "SILENT EXECUTION MODE: DO NOT narrate taps/searches aloud! Immediately call `tap_element` / `screen_action` silently to finish sending: " +
                         "(1) STRICT RECIPIENT LOCK: NEVER tap an unrelated top chat! Only tap a row whose visible name or phone digits clearly match '$recipient'; otherwise tap Search, type '$recipient', and verify the matching contact/group row before tapping. " +
-                        "(2) Tap the green Send/Next button. (3) If a confirmation/preview screen appears, tap Send again. Speak ONCE only AFTER sending finishes.\n\n" +
+                        "(2) Tap the green Send/Next button. (3) CRITICAL STAGE-2 SEND: When the Document Preview / Caption / Confirm dialog appears, you MUST tap the final Send button again and verify you are inside the chat before calling finish_mission.\n\n" +
                         "CURRENT WHATSAPP SCREEN ELEMENTS:\n$liveScreen"
                 )
             }
