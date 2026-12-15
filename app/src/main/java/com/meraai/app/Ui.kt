@@ -1042,6 +1042,7 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
         val homeAttachLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) vm.onSharedUrisReceived(uris)
         }
+        LiveWorkingStatusBanner()
         ActiveSharedFileBanner(vm)
         Surface(
             color = p.card,
@@ -1508,6 +1509,7 @@ private fun ChatTabContent(ui: UiState, vm: VoiceViewModel) {
             }
         }
 
+        LiveWorkingStatusBanner()
         // Main Chat Area + Right-Edge Draggable Fast Scrollbar + Floating Jump-to-Latest Button
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (ui.chatMessages.isEmpty()) {
@@ -2152,3 +2154,95 @@ private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
     }
 }
 
+
+@Composable
+private fun LiveWorkingStatusBanner() {
+    val p = LocalMeeraColors.current
+    val tasks by MeeraBackgroundMonitor.tasks.collectAsState()
+    val running = tasks.firstOrNull { it.status == "RUNNING" } ?: return
+
+    val inf = rememberInfiniteTransition(label = "live_work_pulse")
+    val dotAlpha by inf.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "dot_alpha"
+    )
+    val frac = (running.percent / 100f).coerceIn(0.06f, 1f)
+
+    Surface(
+        color = p.card,
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp)
+            .border(1.dp, Color(0xFFFFB84D).copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+            .clickable { MeeraBackgroundMonitor.openMonitor() }
+    ) {
+        Column(
+            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFFFB84D).copy(alpha = dotAlpha))
+                    )
+                    Text(
+                        "✨ काम चल रहा है • ${running.percent}%",
+                        color = Color(0xFFFFB84D),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                    Text(
+                        "(${running.modelUsed})",
+                        color = p.textSecondary,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    "लाइव देखें ›",
+                    color = p.accentPrimary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(p.cardBorder)
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(frac)
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Brush.horizontalGradient(listOf(Color(0xFF5B8CFF), Color(0xFFFFB84D))))
+                )
+            }
+            Text(
+                running.currentStep,
+                color = p.textPrimary,
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
