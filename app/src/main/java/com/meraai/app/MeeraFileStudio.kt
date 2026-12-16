@@ -64,11 +64,22 @@ object MeeraFileStudio {
         }
 
         val fmt = normalizeFormat(outputFormat, instruction)
-        val sourceItem = if (fileQuery.isNotBlank() && !fileQuery.equals("none", true)) {
-            MeeraFileVault.findFile(ctx, fileQuery)
-        } else null
-
         val instLow = instruction.lowercase(Locale.ROOT)
+        val wantsImageSource = listOf(
+            "image", "photo", "pic", "picture", "screenshot", "register", "page", "scan",
+            "इमेज", "फोटो", "फ़ोटो", "तस्वीर", "रजिस्टर", "पर्ची"
+        ).any { instLow.contains(it) }
+        val isGenericQuery = fileQuery.isBlank() ||
+            fileQuery.equals("latest", true) ||
+            fileQuery.equals("recent", true) ||
+            fileQuery.equals("last", true)
+        val sourceItem = if (fileQuery.isNotBlank() && !fileQuery.equals("none", true)) {
+            MeeraFileVault.ensureLoaded(ctx)
+            val latestImg = if (wantsImageSource && isGenericQuery) {
+                MeeraFileVault.filesFlow.value.firstOrNull { it.kind == "IMAGE" }
+            } else null
+            latestImg ?: MeeraFileVault.findFile(ctx, fileQuery)
+        } else null
         val hasDataEditWords = listOf(
             "add ", "calculate", "total", "update", "fix", "correct", "edit", "weight",
             "serial", "row", "cell", "value", "from ", "should have", "create a new", "header", "border"
@@ -966,17 +977,19 @@ object MeeraFileStudio {
             for ((cIdx, rawVal) in row.withIndex()) {
                 val ref = "${colLetter(cIdx)}$rNum"
                 val trimmed = rawVal.trim()
+                val isDecCol = cIdx in table.decimalColIndices
                 val isLeadingZeroCode = trimmed.length > 1 && trimmed.startsWith("0") && trimmed.all { it.isDigit() }
-                val num = if (isLeadingZeroCode) null else parseNumericValue(trimmed)
+                val isLongIdCode = !isHeader && !isSummary && !isDecCol && trimmed.length >= 7 && trimmed.all { it.isDigit() }
+                val keepAsTextCode = isLeadingZeroCode || isLongIdCode
+                val num = if (keepAsTextCode) null else parseNumericValue(trimmed)
                 val isFormula = trimmed.startsWith("=") && trimmed.length > 1
                 val isSerial = cIdx in table.serialColIndices
 
-                val isDecCol = cIdx in table.decimalColIndices
                 val styleId = when {
                     isHeader -> 1
                     isSummary && (isFormula || num != null) -> if (isDecCol) 8 else 9
                     isSummary -> 7
-                    isLeadingZeroCode -> if (isZebra) 11 else 10
+                    keepAsTextCode -> if (isZebra) 11 else 10
                     isSerial && num != null -> if (isZebra) 6 else 5
                     (isFormula || num != null) && !isDecCol -> if (isZebra) 6 else 5
                     (isFormula || num != null) -> if (isZebra) 4 else 3
@@ -1001,7 +1014,12 @@ object MeeraFileStudio {
                     } else ""
                     sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><f>$f</f>$cachedTag</c>")
                 } else if (num != null) {
-                    sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><v>$num</v></c>")
+                    val plainNum = try {
+                        java.math.BigDecimal.valueOf(num).stripTrailingZeros().toPlainString()
+                    } catch (_: Exception) {
+                        num.toString()
+                    }
+                    sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><v>$plainNum</v></c>")
                 } else {
                     sheetXml.append("<c r=\"$ref\" s=\"$styleId\" t=\"inlineStr\"><is><t>${xmlEsc(rawVal)}</t></is></c>")
                 }

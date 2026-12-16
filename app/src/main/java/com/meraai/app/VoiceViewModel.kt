@@ -1113,10 +1113,16 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             player?.enqueue(pcm)
         }
 
+        @Volatile private var promiseEnforcedThisTurn = false
+
         override fun onInputText(t: String) {
             dropAudio = false
             suppressModelReplyUntil = 0L
-            if (newUserTurn) { userBuf.clear(); aiBuf.clear(); lastAiSpokeAt = 0L; newUserTurn = false }
+            if (newUserTurn) {
+                userBuf.clear(); aiBuf.clear(); lastAiSpokeAt = 0L
+                promiseEnforcedThisTurn = false
+                newUserTurn = false
+            }
             userBuf.append(t)
             _ui.update { it.copy(user = userBuf.toString().trim(), ai = "") }
         }
@@ -1340,6 +1346,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 lastAiSpokeAt = nowDoneTurn
                 postSpeechEchoGuardUntil = nowDoneTurn + 850L
             }
+            val hadToolThisTurn = toolCalledThisTurn || activeToolsInFlight.get() > 0
             userBuf.clear(); aiBuf.clear()
             if (activeToolsInFlight.get() == 0) toolCalledThisTurn = false
             val inSuppressedWindow = System.currentTimeMillis() < suppressModelReplyUntil
@@ -1347,6 +1354,37 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 suppressModelReplyUntil = 0L
             }
             liveTurnOpen = false; newUserTurn = true; dropAudio = false
+
+            // Code-Level Empty-Promise Auto-Enforcer: if Meera promised an action without calling any tool, force execution
+            if (!hadToolThisTurn && !promiseEnforcedThisTurn && active && prefs.mode == Mode.LIVE && live?.ready == true && finishedAiText.isNotBlank()) {
+                val aiLow = finishedAiText.lowercase()
+                val endsWithQ = finishedAiText.trimEnd().let { it.endsWith("?") || it.endsWith("？") }
+                val promiseTriggers = listOf(
+                    "सही कर देती", "सही कर रही", "ठीक कर देती", "ठीक कर रही", "सुधार देती", "सुधार रही",
+                    "बना देती", "बना रही हूँ", "बना रही हूं", "भेज देती", "भेज रही हूँ", "भेज रही हूं",
+                    "खोल देती", "खोल रही हूँ", "अपडेट कर देती", "अपडेट कर रही", "चला देती", "कमेंट कर देती",
+                    "sahi kar deti", "sahi kar rahi", "theek kar deti", "theek kar rahi",
+                    "bana deti", "bana rahi", "bhej deti", "bhej rahi", "khol deti", "khol rahi",
+                    "update kar deti", "fix kar deti", "fix kar rahi",
+                    "fixing it", "sending it", "creating it", "opening it", "let me fix", "let me send", "let me create", "i'll fix", "i'll send"
+                )
+                val alreadyDoneHints = listOf(
+                    "तैयार होते ही", "बता दूँगी", "बता दूंगी", "बन गई", "भेज दिया", "हो गया", "हो गई", "already", "शुरू कर दी"
+                )
+                if (!endsWithQ && promiseTriggers.any { aiLow.contains(it) } && alreadyDoneHints.none { aiLow.contains(it) }) {
+                    promiseEnforcedThisTurn = true
+                    MeeraDebugLog.log("PROMISE_GUARD", "Empty action promise -> enforcing tool call: ${finishedAiText.take(90)}")
+                    viewModelScope.launch(Dispatchers.IO) {
+                        kotlinx.coroutines.delay(350L)
+                        if (active && prefs.mode == Mode.LIVE && live?.ready == true && st != VState.USER_SPEAKING && activeToolsInFlight.get() == 0) {
+                            live?.sendClientText(
+                                "[SYSTEM ENFORCER: You just told Rahul '${finishedAiText.take(120)}' but you did NOT call any tool in that turn! Immediately invoke the required tool right now (e.g., create_or_edit_file, edit_excel_cell, send_file_on_whatsapp, open_app, etc.) silently without repeating your promise.]",
+                                turnComplete = true
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         override fun onError(msg: String) {
