@@ -1,4 +1,6 @@
 package com.meraai.app
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.Size
@@ -1757,51 +1759,208 @@ private fun ChatTabContent(ui: UiState, vm: VoiceViewModel) {
         val chatAttachLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) vm.onSharedUrisReceived(uris)
         }
+        val vnRecording by vm.voiceNoteRecording.collectAsState()
+        val vnSec by vm.voiceNoteSec.collectAsState()
+        val vnLevel by vm.voiceNoteLevel.collectAsState()
+        val vnProcessing by vm.voiceNoteProcessing.collectAsState()
+        var chatSpeakAloud by remember { mutableStateOf(true) }
+
         Spacer(Modifier.height(6.dp))
         ActiveSharedFileBanner(vm)
         Surface(
             color = p.card,
             shape = RoundedCornerShape(26.dp),
             shadowElevation = if (p.isDark) 0.dp else 2.dp,
-            modifier = Modifier.fillMaxWidth().border(1.dp, p.cardBorder, RoundedCornerShape(26.dp))
-        ) {
-            Row(Modifier.padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(38.dp).clip(CircleShape)
-                        .background(p.accentPrimary.copy(alpha = 0.12f))
-                        .clickable { chatAttachLauncher.launch(arrayOf("*/*")) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(Icons.Rounded.AttachFile, contentDescription = "फ़ाइल अटैच करें", tint = p.accentPrimary, modifier = Modifier.size(20.dp))
-                }
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = { input = it },
-                    placeholder = { Text("यहाँ मैसेज या कमांड लिखें…", color = p.textSecondary, fontSize = 13.sp) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = p.textPrimary,
-                        unfocusedTextColor = p.textPrimary
-                    ),
-                    modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    1.dp,
+                    if (vnRecording) Color(0xFFEF4444).copy(alpha = 0.65f) else p.cardBorder,
+                    RoundedCornerShape(26.dp)
                 )
-                Box(
-                    Modifier.size(42.dp).clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(p.accentPrimary, p.accentSecondary)))
-                        .clickable {
-                            if (input.isNotBlank()) {
-                                vm.sendTextQuery(input, speakAloud = true)
-                                input = ""
+        ) {
+            if (vnRecording) {
+                val recPulse = rememberInfiniteTransition(label = "vn_rec_pulse")
+                val dotA by recPulse.animateFloat(
+                    initialValue = 0.30f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
+                    label = "vn_dot"
+                )
+                val mm = vnSec / 60
+                val ss = vnSec % 60
+                val timeStr = "$mm:${ss.toString().padStart(2, '0')}"
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFEF4444).copy(alpha = 0.14f))
+                            .clickable { vm.cancelChatVoiceNote() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "रद्द करें", tint = Color(0xFFEF4444), modifier = Modifier.size(20.dp))
+                    }
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444).copy(alpha = dotA))
+                        )
+                        Text(
+                            timeStr,
+                            color = p.textPrimary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            val mults = listOf(0.55f, 0.90f, 1.15f, 0.85f, 0.60f)
+                            mults.forEach { m ->
+                                val barH = (6f + (vnLevel * 18f * m)).coerceIn(6f, 24f)
+                                Box(
+                                    Modifier
+                                        .width(3.dp)
+                                        .height(barH.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(Color(0xFFEF4444).copy(alpha = 0.85f))
+                                )
+                            }
+                        }
+                        Text(
+                            "सुन रही हूँ…",
+                            color = p.textSecondary,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(42.dp)
+                            .clip(CircleShape)
+                            .background(p.accentSuccess)
+                            .clickable {
+                                vm.stopAndSendChatVoiceNote(speakAloud = chatSpeakAloud)
                                 if (ui.chatMessages.isNotEmpty()) {
                                     scope.launch { listState.animateScrollToItem(ui.chatMessages.lastIndex) }
                                 }
-                            }
-                        },
-                    contentAlignment = Alignment.Center
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Check, contentDescription = "भेजें", tint = Color.White, modifier = Modifier.size(21.dp))
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Send, contentDescription = "Send", tint = Color.White, modifier = Modifier.size(19.dp))
+                    Box(
+                        Modifier.size(38.dp).clip(CircleShape)
+                            .background(p.accentPrimary.copy(alpha = 0.12f))
+                            .clickable { chatAttachLauncher.launch(arrayOf("*/*")) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.AttachFile, contentDescription = "फ़ाइल अटैच करें", tint = p.accentPrimary, modifier = Modifier.size(20.dp))
+                    }
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = { input = it },
+                        placeholder = {
+                            Text(
+                                if (vnProcessing) "🎙️ वॉइस नोट सुन रही हूँ…" else "यहाँ मैसेज या कमांड लिखें…",
+                                color = p.textSecondary,
+                                fontSize = 13.sp
+                            )
+                        },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedTextColor = p.textPrimary,
+                            unfocusedTextColor = p.textPrimary
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                chatSpeakAloud = !chatSpeakAloud
+                                Toast.makeText(
+                                    ctx,
+                                    if (chatSpeakAloud) "🔊 चैट वॉइस जवाब चालू (फुल वॉल्यूम)" else "🔇 चैट वॉइस जवाब म्यूट",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            if (chatSpeakAloud) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                            contentDescription = "वॉइस जवाब",
+                            tint = if (chatSpeakAloud) p.accentPrimary else p.textSecondary.copy(alpha = 0.6f),
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    if (input.isNotBlank()) {
+                        Box(
+                            Modifier.size(42.dp).clip(CircleShape)
+                                .background(Brush.linearGradient(listOf(p.accentPrimary, p.accentSecondary)))
+                                .clickable {
+                                    vm.sendTextQuery(input, speakAloud = chatSpeakAloud)
+                                    input = ""
+                                    if (ui.chatMessages.isNotEmpty()) {
+                                        scope.launch { listState.animateScrollToItem(ui.chatMessages.lastIndex) }
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Send, contentDescription = "Send", tint = Color.White, modifier = Modifier.size(19.dp))
+                        }
+                    } else {
+                        Box(
+                            Modifier.size(42.dp).clip(CircleShape)
+                                .background(
+                                    if (vnProcessing) p.cardBorder
+                                    else if (p.isDark) Color(0xFF1F2937) else Color(0xFF111827)
+                                )
+                                .clickable(enabled = !vnProcessing) {
+                                    val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                                        ctx,
+                                        android.Manifest.permission.RECORD_AUDIO
+                                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                                    if (!hasMic) {
+                                        Toast.makeText(ctx, "कृपया पहले माइक की परमिशन दें", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        vm.startChatVoiceNote()
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Mic,
+                                contentDescription = "वॉइस नोट रिकॉर्ड करें",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

@@ -539,8 +539,105 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         } catch (_: Exception) {}
     }
 
-    /** टेक्स्ट चैट या Quick Action बटन से सीधे कमांड/मैसेज भेजना */
-    fun sendTextQuery(query: String, speakAloud: Boolean = false) {
+    // ---- चैट टैब के लिए WhatsApp / Telegram स्टाइल वॉइस नोट इंजन ----
+    val voiceNoteRecording = MutableStateFlow(false)
+    val voiceNoteSec = MutableStateFlow(0)
+    val voiceNoteLevel = MutableStateFlow(0f)
+    val voiceNoteProcessing = MutableStateFlow(false)
+    private var voiceNoteRec: VoiceNoteRecorder? = null
+    private var voiceNoteTimerJob: kotlinx.coroutines.Job? = null
+
+    fun startChatVoiceNote(): Boolean {
+        if (prefs.apiKey.isBlank()) {
+            _ui.update { it.copy(askKey = true, error = "पहले API Key डालें") }
+            return false
+        }
+        if (active) {
+            _ui.update { it.copy(lastToolStatus = "🎙️ लाइव माइक पहले से चालू है — सीधे बोलें") }
+            return false
+        }
+        if (textQueryBusy.get() || voiceNoteProcessing.value) {
+            _ui.update { it.copy(lastToolStatus = "⏳ पिछला जवाब तैयार हो रहा है, थोड़ा रुकें...") }
+            return false
+        }
+        if (voiceNoteRecording.value) return true
+        if (!isLiveAudioActive()) player?.flush()
+        return try {
+            val rec = VoiceNoteRecorder { lvl -> voiceNoteLevel.value = lvl }
+            rec.start()
+            voiceNoteRec = rec
+            voiceNoteSec.value = 0
+            voiceNoteLevel.value = 0f
+            voiceNoteRecording.value = true
+            _ui.update { it.copy(lastToolStatus = "🎙️ वॉइस नोट रिकॉर्ड हो रहा है...", error = null) }
+            voiceNoteTimerJob?.cancel()
+            voiceNoteTimerJob = viewModelScope.launch(Dispatchers.IO) {
+                while (voiceNoteRecording.value) {
+                    kotlinx.coroutines.delay(1000L)
+                    if (!voiceNoteRecording.value) break
+                    val next = voiceNoteSec.value + 1
+                    voiceNoteSec.value = next
+                    if (next >= 60) {
+                        stopAndSendChatVoiceNote(speakAloud = true)
+                        break
+                    }
+                }
+            }
+            true
+        } catch (e: Exception) {
+            voiceNoteRecording.value = false
+            _ui.update { it.copy(error = "वॉइस नोट शुरू नहीं हो पाया: ${e.message}") }
+            false
+        }
+    }
+
+    fun cancelChatVoiceNote() {
+        voiceNoteTimerJob?.cancel()
+        voiceNoteTimerJob = null
+        voiceNoteRecording.value = false
+        voiceNoteSec.value = 0
+        voiceNoteLevel.value = 0f
+        try { voiceNoteRec?.cancel() } catch (_: Exception) {}
+        voiceNoteRec = null
+        _ui.update { it.copy(lastToolStatus = "वॉइस नोट रद्द किया गया") }
+    }
+
+    fun stopAndSendChatVoiceNote(speakAloud: Boolean = true) {
+        if (!voiceNoteRecording.value) return
+        voiceNoteTimerJob?.cancel()
+        voiceNoteTimerJob = null
+        voiceNoteRecording.value = false
+        voiceNoteLevel.value = 0f
+        val rec = voiceNoteRec
+        voiceNoteRec = null
+        val pair = try { rec?.stopAndGetWav() } catch (_: Exception) { null }
+        voiceNoteSec.value = 0
+        if (pair == null || pair.first.size <= 4000) {
+            _ui.update { it.copy(lastToolStatus = "🎙️ वॉइस नोट बहुत छोटा था — दोबारा बोलें") }
+            return
+        }
+        val (wav, secs) = pair
+        val durLabel = String.format(java.util.Locale.US, "%d:%02d", secs / 60, secs % 60)
+        voiceNoteProcessing.value = true
+        _ui.update { it.copy(lastToolStatus = "🎙️ वॉइस नोट सुन रही हूँ ($durLabel)...", error = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val transcript = rest.transcribe(wav, prefs.sttModel).trim()
+                if (transcript.isBlank()) {
+                    _ui.update { it.copy(lastToolStatus = "🎙️ साफ़ आवाज़ नहीं मिली — दोबारा बोलें") }
+                } else {
+                    sendTextQuery(transcript, speakAloud = speakAloud, userDisplayPrefix = "🎙️ $durLabel • ")
+                }
+            } catch (e: Exception) {
+                _ui.update { it.copy(error = "वॉइस नोट पढ़ने में दिक्कत आई: ${friendly(e)}", lastToolStatus = "⚠️ Voice Note Error") }
+            } finally {
+                voiceNoteProcessing.value = false
+            }
+        }
+    }
+
+    /** टेक्स्ट चैट, वॉइस नोट या Quick Action बटन से सीधे कमांड/मैसेज भेजना */
+    fun sendTextQuery(query: String, speakAloud: Boolean = false, userDisplayPrefix: String = "") {
         val clean = query.trim()
         if (clean.isBlank()) return
         if (prefs.apiKey.isBlank()) {
@@ -558,12 +655,22 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         }
         lastTextQueryStr = clean
         lastTextQueryAt = nowMs
-        if (!isLiveAudioActive()) player?.flush()
+        if (!isLiveAudioActive()) {
+            PcmPlayer.preferMediaSpeaker = true
+            try {
+                val am = appCtx.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
+                if (am != null && am.mode != android.media.AudioManager.MODE_NORMAL) {
+                    am.mode = android.media.AudioManager.MODE_NORMAL
+                }
+            } catch (_: Exception) {}
+            player?.flush()
+        }
+        val shownUserText = if (userDisplayPrefix.isNotBlank()) "$userDisplayPrefix$clean" else clean
         textQueryJob = viewModelScope.launch(Dispatchers.IO) {
             try {
             val startAt = System.currentTimeMillis()
-            _ui.update { it.copy(user = clean, ai = "सोच रही हूँ…", lastToolStatus = "⏳ Meera काम कर रही है...", error = null) }
-            appendChatLog("user", clean)
+            _ui.update { it.copy(user = shownUserText, ai = "सोच रही हूँ…", lastToolStatus = "⏳ Meera काम कर रही है...", error = null) }
+            appendChatLog("user", shownUserText)
             autoLearnFromUser(clean)
 
             val toolRes = MeeraTools.tryDirectVoiceCommand(appCtx, clean).let { if (it.executed) it else routeViaLlm(clean) }
@@ -1369,9 +1476,11 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     "fixing it", "sending it", "creating it", "opening it", "let me fix", "let me send", "let me create", "i'll fix", "i'll send"
                 )
                 val alreadyDoneHints = listOf(
-                    "तैयार होते ही", "बता दूँगी", "बता दूंगी", "बन गई", "भेज दिया", "हो गया", "हो गई", "already", "शुरू कर दी"
+                    "तैयार होते ही", "बता दूँगी", "बता दूंगी", "बन गई", "भेज दिया", "हो गया", "हो गई",
+                    "already", "शुरू कर दी", "स्क्रीन पर लाइव", "बस कुछ सेकंड", "लाइव दिख रहा", "प्रोग्रेस दिख"
                 )
-                if (!endsWithQ && promiseTriggers.any { aiLow.contains(it) } && alreadyDoneHints.none { aiLow.contains(it) }) {
+                val bgTaskRunning = MeeraBackgroundMonitor.tasks.value.any { it.status == "RUNNING" }
+                if (!bgTaskRunning && !endsWithQ && promiseTriggers.any { aiLow.contains(it) } && alreadyDoneHints.none { aiLow.contains(it) }) {
                     promiseEnforcedThisTurn = true
                     MeeraDebugLog.log("PROMISE_GUARD", "Empty action promise -> enforcing tool call: ${finishedAiText.take(90)}")
                     viewModelScope.launch(Dispatchers.IO) {

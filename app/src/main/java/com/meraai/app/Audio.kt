@@ -84,6 +84,7 @@ class MicRecorder(private val onFrame: (ShortArray) -> Unit) {
             if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(sid)?.let { it.enabled = true; fx += it }
             if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(sid)?.let { it.enabled = true; fx += it }
         } catch (_: Throwable) {}
+        PcmPlayer.preferMediaSpeaker = false
         rec = r
         running = true
         r.startRecording()
@@ -105,13 +106,19 @@ class MicRecorder(private val onFrame: (ShortArray) -> Unit) {
         fx.clear()
         try { rec?.release() } catch (_: Exception) {}
         rec = null
+        PcmPlayer.preferMediaSpeaker = true
     }
 }
 
 class PcmPlayer {
+    companion object {
+        @Volatile var preferMediaSpeaker: Boolean = true
+    }
+
     private class Chunk(val data: ByteArray, val gen: Int)
 
     private val track: AudioTrack
+    private val mediaTrack: AudioTrack
     private val queue = LinkedBlockingQueue<Chunk>()
     private val pending = AtomicInteger(0)
     @Volatile private var gen = 0
@@ -127,6 +134,12 @@ class PcmPlayer {
     init {
         val rate = Cfg.OUT_RATE
         val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val fmt = AudioFormat.Builder()
+            .setSampleRate(rate)
+            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .build()
+        val bufBytes = maxOf(min, rate * 2)
         track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -134,22 +147,48 @@ class PcmPlayer {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            .setAudioFormat(
-                AudioFormat.Builder()
-                    .setSampleRate(rate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+            .setAudioFormat(fmt)
+            .setBufferSizeInBytes(bufBytes)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        mediaTrack = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            .setBufferSizeInBytes(maxOf(min, rate * 2))
+            .setAudioFormat(fmt)
+            .setBufferSizeInBytes(bufBytes)
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
         track.play()
+        mediaTrack.play()
         thread = Thread { loop() }.also { it.isDaemon = true; it.start() }
+    }
+
+    private fun boostPcmSoftLimited(src: ByteArray, off: Int, len: Int, dst: ByteArray, gain: Float) {
+        var i = 0
+        while (i + 1 < len) {
+            val s = ((src[off + i + 1].toInt() shl 8) or (src[off + i].toInt() and 0xFF)).toShort().toInt()
+            var x = s * gain
+            // Soft knee above 25000 so voice stays loud, warm & never clips harshly
+            if (x > 25000f) {
+                x = 25000f + (x - 25000f) * 0.35f
+            } else if (x < -25000f) {
+                x = -25000f + (x + 25000f) * 0.35f
+            }
+            val clamped = x.toInt().coerceIn(-32767, 32767)
+            dst[i] = (clamped and 0xFF).toByte()
+            dst[i + 1] = ((clamped shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        if (i < len) dst[i] = src[off + i]
     }
 
     private fun loop() {
         val slice = Cfg.OUT_RATE * 2 / 50 // 20ms
+        val boostBuf = ByteArray(slice + 4)
         try {
             while (alive) {
                 val c = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
@@ -160,10 +199,16 @@ class PcmPlayer {
                         appliedVolPct = volPct
                         val gain = (volPct / 100f) * (volPct / 100f)
                         try { track.setVolume(gain) } catch (_: Exception) {}
+                        try { mediaTrack.setVolume(gain) } catch (_: Exception) {}
                     }
                     val n = minOf(slice, c.data.size - off)
                     level = levelOf(c.data, off, n)
-                    val w = track.write(c.data, off, n)
+                    val w = if (preferMediaSpeaker) {
+                        boostPcmSoftLimited(c.data, off, n, boostBuf, 1.65f)
+                        mediaTrack.write(boostBuf, 0, n)
+                    } else {
+                        track.write(c.data, off, n)
+                    }
                     if (w < 0) break
                     off += w
                     playUntil = maxOf(playUntil, System.nanoTime()) + w * 1_000_000_000L / (Cfg.OUT_RATE * 2)
@@ -200,6 +245,7 @@ class PcmPlayer {
         playUntil = 0L
         level = 0f
         try { track.pause(); track.flush(); track.play() } catch (_: Exception) {}
+        try { mediaTrack.pause(); mediaTrack.flush(); mediaTrack.play() } catch (_: Exception) {}
     }
 
     fun release() {
@@ -207,6 +253,8 @@ class PcmPlayer {
         thread.interrupt()
         try { track.stop() } catch (_: Exception) {}
         try { track.release() } catch (_: Exception) {}
+        try { mediaTrack.stop() } catch (_: Exception) {}
+        try { mediaTrack.release() } catch (_: Exception) {}
     }
 }
 
@@ -254,5 +302,83 @@ class TurnDetector(private val silenceMs: () -> Int) {
             return if (ok) Ev.SPEECH_END else Ev.NOISE
         }
         return Ev.NONE
+    }
+}
+
+
+class VoiceNoteRecorder(private val onLevel: (Float) -> Unit) {
+    private var rec: AudioRecord? = null
+    private var thread: Thread? = null
+    @Volatile private var running = false
+    private val chunks = ArrayList<ShortArray>()
+    private val fx = mutableListOf<AudioEffect>()
+
+    @SuppressLint("MissingPermission")
+    fun start() {
+        val min = AudioRecord.getMinBufferSize(Cfg.IN_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val r = AudioRecord(
+            MediaRecorder.AudioSource.MIC, Cfg.IN_RATE,
+            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+            maxOf(min, Cfg.FRAME_SAMPLES * 2 * 6)
+        )
+        if (r.state != AudioRecord.STATE_INITIALIZED) {
+            r.release()
+            throw IllegalStateException("वॉइस नोट माइक शुरू नहीं हो पाया")
+        }
+        try {
+            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(r.audioSessionId)?.let { it.enabled = true; fx += it }
+        } catch (_: Throwable) {}
+        synchronized(chunks) { chunks.clear() }
+        rec = r
+        running = true
+        r.startRecording()
+        val maxFrames = 60_000 / Cfg.FRAME_MS
+        thread = Thread({
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO)
+            val buf = ShortArray(Cfg.FRAME_SAMPLES)
+            while (running) {
+                val n = r.read(buf, 0, buf.size)
+                if (n > 0) {
+                    val copy = buf.copyOf(n)
+                    val level = (rmsOf(copy) * 6.5f).coerceIn(0f, 1f)
+                    onLevel(level)
+                    val full = synchronized(chunks) {
+                        if (chunks.size < maxFrames) {
+                            chunks.add(copy)
+                            false
+                        } else true
+                    }
+                    if (full) break
+                } else if (n < 0) break
+            }
+        }, "meera-voicenote").also { it.isDaemon = true; it.start() }
+    }
+
+    private fun stopInternal() {
+        running = false
+        try { rec?.stop() } catch (_: Exception) {}
+        if (Thread.currentThread() != thread) try { thread?.join(350) } catch (_: Exception) {}
+        fx.forEach { try { it.release() } catch (_: Exception) {} }
+        fx.clear()
+        try { rec?.release() } catch (_: Exception) {}
+        rec = null
+    }
+
+    fun stopAndGetWav(): Pair<ByteArray, Int> {
+        stopInternal()
+        val snap = synchronized(chunks) {
+            val list = ArrayList(chunks)
+            chunks.clear()
+            list
+        }
+        val totalSamples = snap.sumOf { it.size }
+        val secs = ((totalSamples.toDouble() / Cfg.IN_RATE) + 0.4).toInt().coerceAtLeast(1)
+        val pcm = joinPcm(snap)
+        return pcmToWav(pcm, Cfg.IN_RATE) to secs
+    }
+
+    fun cancel() {
+        stopInternal()
+        synchronized(chunks) { chunks.clear() }
     }
 }
