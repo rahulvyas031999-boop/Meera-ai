@@ -937,8 +937,20 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
     var quickInput by remember { mutableStateOf("") }
     val ctx = LocalContext.current
 
+    var visualMode by remember { mutableStateOf(MeeraHomeVisualPrefs.getVisualMode(ctx)) }
+    var orbColorId by remember { mutableStateOf(MeeraHomeVisualPrefs.getColorId(ctx)) }
+
+    val homeBackdrop = if (p.isDark) {
+        Brush.verticalGradient(listOf(Color(0xFF0A1022), p.bg, p.bg))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFFE9F2FF), Color(0xFFF6F8FC), Color(0xFFFAF9F6)))
+    }
+
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 18.dp),
+        Modifier
+            .fillMaxSize()
+            .background(homeBackdrop)
+            .padding(horizontal = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
@@ -948,103 +960,123 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(greetingText(), color = p.textSecondary, fontSize = 13.5.sp)
-                Text("Rahul", color = p.textPrimary, fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-            }
-            Surface(
-                color = p.card,
-                shape = RoundedCornerShape(16.dp),
-                shadowElevation = if (p.isDark) 0.dp else 1.dp,
-                modifier = Modifier.border(1.dp, p.cardBorder, RoundedCornerShape(16.dp))
+            // Clean Greeting + Top-Right [Orb | Avatar] Switch Pill
+            Row(
+                Modifier.fillMaxWidth().padding(top = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(Icons.Rounded.Psychology, contentDescription = null, tint = p.accentPrimary, modifier = Modifier.size(16.dp))
-                    Text("${ui.memoryCount} यादें", color = p.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Column {
+                    Text(greetingText(), color = p.textSecondary, fontSize = 13.5.sp)
+                    Text("Rahul", color = p.textPrimary, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
                 }
+                MeeraOrbAvatarSwitchPill(
+                    visualMode = visualMode,
+                    onSelect = { nextMode ->
+                        visualMode = nextMode
+                        MeeraHomeVisualPrefs.setVisualMode(ctx, nextMode)
+                    }
+                )
             }
-        }
 
-        Spacer(Modifier.height(14.dp))
-
-        MeeraHudOrbStage(
-            ui = ui,
-            vm = vm,
-            orbStyle = orbStyle,
-            orbSizeDp = orbSizeDp,
-            isDark = p.isDark,
-            onOpenVision = onOpenVision,
-            onOpenYaadein = onOpenYaadein
-        )
-
-        Spacer(Modifier.height(10.dp))
-        Text(
-            statusText(ui),
-            color = if (ui.state == VState.ERROR) p.danger else p.textPrimary,
-            fontSize = 16.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center
-        )
-        Row(
-            Modifier.padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            ui.latencyMs?.let {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Icon(Icons.Rounded.Schedule, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(13.dp))
-                    Text("$it ms", color = p.textSecondary, fontSize = 11.5.sp)
-                }
-            }
-            ui.lastToolStatus?.let {
-                Text(it, color = p.accentPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-
-        if (ui.user.isNotBlank() || ui.ai.isNotBlank()) {
             Spacer(Modifier.height(10.dp))
-            Surface(
-                color = p.card,
-                shape = RoundedCornerShape(18.dp),
-                shadowElevation = if (p.isDark) 0.dp else 2.dp,
-                modifier = Modifier.fillMaxWidth().border(1.dp, p.cardBorder, RoundedCornerShape(18.dp))
+
+            // Living Animated Fluid Orb OR Animated Companion Avatar
+            MeeraLivingCompanionStage(
+                ui = ui,
+                vm = vm,
+                visualMode = visualMode,
+                colorId = orbColorId,
+                isDark = p.isDark
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            // Quiet Status Line with live dot
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (ui.user.isNotBlank()) {
-                        Text(ui.user, color = p.textSecondary, fontSize = 12.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                val dotColor = when (ui.state) {
+                    VState.ERROR -> p.danger
+                    VState.USER_SPEAKING -> p.accentSuccess
+                    VState.PROCESSING -> p.warning
+                    else -> MeeraHomeVisualPrefs.presetFor(orbColorId).core
+                }
+                Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                Text(
+                    statusText(ui),
+                    color = if (ui.state == VState.ERROR) p.danger else p.textPrimary,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            // Optional tool status / latency sub-row (shown only when active)
+            if (ui.latencyMs != null || !ui.lastToolStatus.isNullOrBlank()) {
+                Row(
+                    Modifier.padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ui.latencyMs?.let {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Icon(Icons.Rounded.Schedule, contentDescription = null, tint = p.textSecondary, modifier = Modifier.size(12.dp))
+                            Text("$it ms", color = p.textSecondary, fontSize = 11.sp)
+                        }
                     }
-                    if (ui.ai.isNotBlank()) {
-                        Text(ui.ai, color = p.textPrimary, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
+                    ui.lastToolStatus?.let {
+                        Text(it, color = p.textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
-        }
 
-        Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(10.dp))
+
+            // 3 Curated Color Presets for Orb & Avatar Aura
+            MeeraOrbColorDotsRow(
+                selectedColorId = orbColorId,
+                onSelectColor = { nextColor ->
+                    orbColorId = nextColor
+                    MeeraHomeVisualPrefs.setColorId(ctx, nextColor)
+                }
+            )
+
+            if (ui.user.isNotBlank() || ui.ai.isNotBlank()) {
+                Spacer(Modifier.height(12.dp))
+                Surface(
+                    color = if (p.isDark) Color(0xFF151F35).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(18.dp),
+                    shadowElevation = if (p.isDark) 0.dp else 1.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, if (p.isDark) Color(0xFF263556) else Color(0xFFE3EAF4), RoundedCornerShape(18.dp))
+                ) {
+                    Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (ui.user.isNotBlank()) {
+                            Text(ui.user, color = p.textSecondary, fontSize = 12.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                        }
+                        if (ui.ai.isNotBlank()) {
+                            Text(ui.ai, color = p.textPrimary, fontSize = 14.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // 3 Frosted-Glass Live Cards (Time/Weather, Memories, Live Mood)
+            MeeraCompanionGlassCardsRow(
+                ui = ui,
+                onWeatherTap = { vm.sendTextQuery("आज का मौसम और छोटा सा डेली अपडेट बताओ", speakAloud = true) },
+                onMemoriesTap = onOpenYaadein
+            )
+
+            Spacer(Modifier.height(10.dp))
         }
 
         Spacer(Modifier.height(6.dp))
-
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            QuickChip("WhatsApp", Icons.Rounded.ChatBubble) { MeeraTools.openAppByName(ctx, "WhatsApp") }
-            QuickChip("स्क्रीन पढ़ें", Icons.Rounded.Visibility) { vm.sendTextQuery("स्क्रीन पर क्या लिखा है पढ़कर बताओ", speakAloud = true) }
-            QuickChip("YouTube", Icons.Rounded.PlayArrow) { vm.sendTextQuery("YouTube पर हिंदी गाने चलाओ", speakAloud = false) }
-            QuickChip("Instagram", Icons.Rounded.AutoAwesome) { MeeraTools.openAppByName(ctx, "Instagram") }
-        }
-
-        Spacer(Modifier.height(10.dp))
 
         val homeAttachLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) vm.onSharedUrisReceived(uris)
@@ -1052,13 +1084,13 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
         LiveWorkingStatusBanner()
         ActiveSharedFileBanner(vm)
         Surface(
-            color = p.card,
+            color = if (p.isDark) Color(0xFF151F35) else Color.White,
             shape = RoundedCornerShape(28.dp),
             shadowElevation = if (p.isDark) 0.dp else 3.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 54.dp)
-                .border(1.dp, p.cardBorder, RoundedCornerShape(28.dp))
+                .border(1.dp, if (p.isDark) Color(0xFF263556) else Color(0xFFE2E8F0), RoundedCornerShape(28.dp))
         ) {
             Row(
                 Modifier.padding(start = 8.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
@@ -1087,7 +1119,7 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
                 )
                 Box(
                     Modifier.size(42.dp).clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(p.accentPrimary, p.accentSecondary)))
+                        .background(Brush.linearGradient(listOf(MeeraHomeVisualPrefs.presetFor(orbColorId).core, MeeraHomeVisualPrefs.presetFor(orbColorId).mid)))
                         .clickable {
                             if (quickInput.isNotBlank()) {
                                 vm.sendTextQuery(quickInput, speakAloud = true)
