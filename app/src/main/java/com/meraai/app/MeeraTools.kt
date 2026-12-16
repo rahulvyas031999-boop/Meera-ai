@@ -2087,8 +2087,13 @@ object MeeraTools {
         if (low == "अनलॉक करो" || low == "अनलॉक कर दो" || low == "लॉक खोलो" || low == "फोन अनलॉक करो" || low == "unlock karo" || low == "unlock phone") {
             return unlockPhoneScreenTool(ctx)
         }
+        val isInfoQ = listOf(
+            "क्या होता", "क्या होती", "क्या है", "कैसे काम", "कैसे करते", "कैसे सीख",
+            "समझाओ", "सिखाओ", "मतलब क्या", "what is", "how does", "how to learn", "explain"
+        ).any { low.contains(it) }
+
         // 0A0. Direct Voice Daily Briefing ("मेरा डेली/इवनिंग/मॉर्निंग ब्रीफिंग बताओ")
-        if (low.contains("ब्रीफिंग") || low.contains("briefing")) {
+        if (!isInfoQ && (low.contains("ब्रीफिंग") || low.contains("briefing"))) {
             val slot = when {
                 low.contains("मॉर्निंग") || low.contains("सुबह") || low.contains("morning") -> "morning"
                 low.contains("इवनिंग") || low.contains("शाम") || low.contains("evening") -> "evening"
@@ -2141,18 +2146,23 @@ object MeeraTools {
             if (msg.isNotBlank()) return sendInCurrentOpenChatTool(msg)
         }
 
-        // 2. Built-in Macro Triggers (e.g., "ChatGPT में शेर की इमेज बनाओ")
-        if ((low.contains("chatgpt") || low.contains("चैटजीपीटी")) && (low.contains("इमेज") || low.contains("फोटो") || low.contains("image") || low.contains("photo"))) {
+        // 2. Built-in Macro Triggers (ONLY simple explicit image-create commands; complex/download tasks go to Brain 2.0)
+        val hasCreateVerb = listOf("बनाओ", "बना दो", "बनवाओ", "जनरेट", "क्रिएट", "generate", "create", "make").any { low.contains(it) }
+        val wantsDownloadOrComplex = listOf("डाउनलोड", "सेव", "download", "save", "प्रॉम्प्ट", "prompt", "लोगो", "logo", "बात कर", "पूछो").any { low.contains(it) }
+        if (!isInfoQ && hasCreateVerb && !wantsDownloadOrComplex && (low.contains("chatgpt") || low.contains("चैटजीपीटी")) && (low.contains("इमेज") || low.contains("फोटो") || low.contains("image") || low.contains("photo"))) {
             val promptClean = raw
-                .replace(Regex("(?i)(और उसे डाउनलोड करो|और डाउनलोड करो|डाउनलोड भी करो|गैलरी में सेव करो|and download it|and save it)"), " ")
-                .replace(Regex("(?i)(हेलो|मीरा|अरे|सुनो|चैटजीपीटी|chatgpt|में|मे|जाकर|जाओ|वहां पर|वहाँ पर|एक|की|का|इमेज|फोटो|image|photo|बनाओ|बना दो|जनरेट करो|क्रिएट करो|create karo|generate karo)"), " ")
+                .replace(Regex("(?i)(हेलो|मीरा|अरे|सुनो|चैटजीपीटी|chatgpt|में|मे|से|जाकर|जाओ|वहां पर|वहाँ पर|एक|की|का|इमेज|फोटो|image|photo|बनाओ|बना दो|बनवाओ|जनरेट करो|क्रिएट करो|create karo|generate karo)"), " ")
                 .replace(Regex("[।,.!]+"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (promptClean.isNotBlank()) return runBuiltinMacro(ctx, "chatgpt image", promptClean)
         }
-        if ((low.contains("gemini") || low.contains("जेमिनी")) && (low.contains("इमेज") || low.contains("फोटो") || low.contains("image") || low.contains("photo"))) {
-            val promptClean = raw.replace(Regex("(?i)(gemini|जेमिनी|में|मे|जाकर|जाओ|एक|की|का|इमेज|फोटो|image|photo|बनाओ|बना दो|जनरेट करो)"), " ").trim()
+        if (!isInfoQ && hasCreateVerb && !wantsDownloadOrComplex && (low.contains("gemini") || low.contains("जेमिनी")) && (low.contains("इमेज") || low.contains("फोटो") || low.contains("image") || low.contains("photo"))) {
+            val promptClean = raw
+                .replace(Regex("(?i)(हेलो|मीरा|अरे|सुनो|gemini|जेमिनी|में|मे|से|जाकर|जाओ|एक|की|का|इमेज|फोटो|image|photo|बनाओ|बना दो|बनवाओ|जनरेट करो|create|generate)"), " ")
+                .replace(Regex("[।,.!]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
             if (promptClean.isNotBlank()) return runBuiltinMacro(ctx, "gemini image", promptClean)
         }
 
@@ -2172,7 +2182,8 @@ object MeeraTools {
         ) {
             return executeFunctionCall(ctx, "read_screen", JSONObject())
         }
-        if (low.contains("नोटिफिकेशन") || low.contains("notification") || low.contains("किसका मैसेज आया")) {
+        val hasNotifAction = listOf("पढ़ो", "पढ़कर", "बताओ", "दिखाओ", "चेक", "आया", "आए", "check", "read", "show", "किसका").any { low.contains(it) }
+        if (!isInfoQ && hasNotifAction && (low.contains("नोटिफिकेशन") || low.contains("notification") || low.contains("किसका मैसेज आया"))) {
             val notifSummary = MeeraNotificationService.getLatestSummary()
             return ToolExecutionResult(true, "read_notifications", "", "RECENT NOTIFICATIONS:\n$notifSummary")
         }
@@ -2197,9 +2208,9 @@ object MeeraTools {
             }
         }
 
-        // 5. YouTube Search vs Auto-Play ("चलाओ/लगाओ/play" -> autoPlay=true; "सर्च करो/ढूँढो" -> autoPlay=false)
-        val ytMatch = Regex("(?:youtube[ \t]*(?:पर|पे|par|pe|me)|यूट्यूब[ \t]*(?:पर|पे))[ \t]+(.+?)(?:[ \t]+(चलाओ|चला दो|प्ले करो|लगाओ|लगा दो|सर्च करो|खोजो|play|search))?$", RegexOption.IGNORE_CASE).find(raw)
-        if (ytMatch != null) {
+        // 5. YouTube Search vs Auto-Play (STRICT: requires explicit play/search verb so casual talk never hijacks YouTube!)
+        val ytMatch = Regex("(?:youtube[ \t]*(?:पर|पे|में|par|pe|me)|यूट्यूब[ \t]*(?:पर|पे|में))[ \t]+(.+?)[ \t]+(चलाओ|चला दो|प्ले करो|लगाओ|लगा दो|सर्च करो|खोजो|play|search)$", RegexOption.IGNORE_CASE).find(raw)
+        if (!isInfoQ && ytMatch != null) {
             val song = ytMatch.groupValues[1].replace(Regex("(?i)(गाना|सॉन्ग|वीडियो|song|video)$"), "").trim()
             val verb = ytMatch.groupValues.getOrNull(2).orEmpty().lowercase()
             val shouldPlay = !verb.contains("सर्च") && !verb.contains("खोज") && !verb.contains("search")
@@ -3448,7 +3459,21 @@ object MeeraTools {
     )
 
     fun looksLikeCommand(text: String): Boolean {
-        val low = text.lowercase()
+        val low = text.lowercase().trim()
+        if (low.isBlank()) return false
+        val strongExecVerbs = listOf(
+            "खोलो", "खोल दो", "ओपन", "चलाओ", "चला दो", "प्ले करो", "भेजो", "भेज दो",
+            "बनाओ", "बना दो", "बनवाओ", "कॉल ", "फोन लगाओ", "मिलाओ", "डाउनलोड", "सेव करो",
+            "सर्च करो", "टैप करो", "क्लिक करो", "स्क्रॉल", "बंद करो", "स्टेटस लगा", "रिप्लाई कर",
+            "open ", "launch ", "play ", "send ", "create ", "make ", "call ", "download ",
+            "save ", "tap ", "click ", "scroll ", "reply ", "post ", "search "
+        )
+        val isPureTeachOrChat = listOf(
+            "क्या होता", "क्या होती", "क्या है", "कैसे सीख", "कैसे बन", "कैसे काम",
+            "समझाओ", "सिखाओ", "मतलब क्या", "बातें करनी", "गपशप", "कहानी सुनाओ",
+            "what is", "how does", "how to learn", "explain ", "teach me", "tell me about"
+        ).any { low.contains(it) }
+        if (isPureTeachOrChat && strongExecVerbs.none { low.contains(it) }) return false
         return CMD_HINTS.any { low.contains(it) }
     }
 }

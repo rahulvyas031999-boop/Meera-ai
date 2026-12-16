@@ -234,7 +234,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         }
     }
 
-    private fun buildFullSystemPrompt(queryHint: String = ""): String {
+    private fun buildFullSystemPrompt(queryHint: String = "", isTextChat: Boolean = false): String {
         val retrieved = if (queryHint.isNotBlank()) {
             (MeeraMemoryManager.hybridSearch(appCtx, queryHint, topK = 12) + prefs.getSkills()).distinct()
         } else {
@@ -258,7 +258,10 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 }
             }
         }
-        return basePrompt + companionAndGraph + syncBlock
+        val chatModeNote = if (isTextChat) {
+            "\n\n[CHAT / VOICE-NOTE TEXT MODE]: Rahul is reading this in the clean Chat Tab (and also hears it via HD TTS). Write naturally with clean paragraph breaks; light emojis are okay, avoid cluttered raw markdown tables/code fences unless Rahul specifically asks for code."
+        } else ""
+        return basePrompt + companionAndGraph + syncBlock + chatModeNote
     }
 
     private val sleepRequested = AtomicBoolean(false)
@@ -717,7 +720,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             } else clean
 
             history.add("user" to effectivePrompt)
-            val sysPrompt = buildFullSystemPrompt(clean)
+            val sysPrompt = buildFullSystemPrompt(clean, isTextChat = true)
             val full = StringBuilder()
             try {
                 rest.streamChat(history.takeLast(12), sysPrompt, prefs.chatModel) { s ->
