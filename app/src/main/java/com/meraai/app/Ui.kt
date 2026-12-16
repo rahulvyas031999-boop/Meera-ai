@@ -1536,47 +1536,78 @@ private fun ChatTabContent(ui: UiState, vm: VoiceViewModel) {
                     contentPadding = PaddingValues(top = 6.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    itemsIndexed(ui.chatMessages) { _, msg ->
+                    itemsIndexed(ui.chatMessages) { idx, msg ->
                         val isUser = msg.role == "user"
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
-                        ) {
-                            Surface(
-                                color = if (isUser) p.userBubble else p.card,
-                                shape = RoundedCornerShape(
-                                    topStart = 18.dp, topEnd = 18.dp,
-                                    bottomStart = if (isUser) 18.dp else 4.dp,
-                                    bottomEnd = if (isUser) 4.dp else 18.dp
-                                ),
-                                shadowElevation = if (p.isDark) 0.dp else 1.dp,
-                                modifier = Modifier.fillMaxWidth(0.86f)
-                                    .border(1.dp, if (isUser) p.userBubble else p.cardBorder, RoundedCornerShape(18.dp))
-                            ) {
-                                Column(Modifier.padding(12.dp)) {
-                                    val parsedCard = remember(msg.text, isUser) {
-                                        if (!isUser) parseChatFileCard(msg.text) else null
+                        val prevText = if (idx > 0) ui.chatMessages[idx - 1].text else ""
+                        val isDupFileStatus = !isUser &&
+                            msg.text.trimStart().startsWith("✅ AI File Studio") &&
+                            parseChatFileCard(prevText) != null
+                        if (!isDupFileStatus) {
+                            if (isUser) {
+                                val userPillBg = if (p.isDark) Color(0xFF1E293B) else Color(0xFFECEFF4)
+                                val userPillStroke = if (p.isDark) Color(0xFF2E3D59) else Color(0xFFE2E6EE)
+                                val userPillInk = if (p.isDark) Color(0xFFF8FAFC) else Color(0xFF111827)
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    Surface(
+                                        color = userPillBg,
+                                        shape = RoundedCornerShape(
+                                            topStart = 20.dp, topEnd = 20.dp,
+                                            bottomStart = 20.dp, bottomEnd = 6.dp
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.84f)
+                                            .border(0.8.dp, userPillStroke, RoundedCornerShape(
+                                                topStart = 20.dp, topEnd = 20.dp,
+                                                bottomStart = 20.dp, bottomEnd = 6.dp
+                                            ))
+                                    ) {
+                                        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                            Text(
+                                                msg.text,
+                                                color = userPillInk,
+                                                fontSize = 14.5.sp,
+                                                lineHeight = 21.sp
+                                            )
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(
+                                                msg.time,
+                                                color = userPillInk.copy(alpha = 0.52f),
+                                                fontSize = 10.sp
+                                            )
+                                        }
                                     }
+                                }
+                            } else {
+                                // Claude-style borderless full-width AI response
+                                val parsedCard = remember(msg.text) { parseChatFileCard(msg.text) }
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                ) {
                                     if (parsedCard != null) {
                                         ClaudeStyleFileCard(card = parsedCard)
                                         if (parsedCard.bodyText.isNotBlank()) {
-                                            Spacer(Modifier.height(10.dp))
+                                            Spacer(Modifier.height(12.dp))
                                             Text(
                                                 parsedCard.bodyText,
                                                 color = p.textPrimary,
-                                                fontSize = 14.sp,
-                                                lineHeight = 20.sp
+                                                fontSize = 15.sp,
+                                                lineHeight = 23.sp
                                             )
                                         }
                                     } else {
                                         Text(
                                             msg.text,
-                                            color = if (isUser) p.userBubbleText else p.textPrimary,
-                                            fontSize = 14.sp,
-                                            lineHeight = 20.sp
+                                            color = p.textPrimary,
+                                            fontSize = 15.sp,
+                                            lineHeight = 23.sp
                                         )
                                     }
-                                    Spacer(Modifier.height(5.dp))
+                                    Spacer(Modifier.height(6.dp))
                                     Row(
                                         Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1584,22 +1615,23 @@ private fun ChatTabContent(ui: UiState, vm: VoiceViewModel) {
                                     ) {
                                         Text(
                                             msg.time,
-                                            color = if (isUser) p.userBubbleText.copy(alpha = 0.7f) else p.textSecondary,
+                                            color = p.textSecondary.copy(alpha = 0.72f),
                                             fontSize = 10.5.sp
                                         )
-                                        if (!isUser) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                                modifier = Modifier.clickable {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
                                                     val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                    cb.setPrimaryClip(ClipData.newPlainText("MeeraReply", msg.text))
+                                                    cb.setPrimaryClip(ClipData.newPlainText("MeeraReply", parsedCard?.bodyText?.ifBlank { msg.text } ?: msg.text))
                                                     Toast.makeText(ctx, "कॉपी हो गया", Toast.LENGTH_SHORT).show()
                                                 }
-                                            ) {
-                                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = p.accentPrimary, modifier = Modifier.size(13.dp))
-                                                Text("Copy", color = p.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                            }
+                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = p.textSecondary, modifier = Modifier.size(13.dp))
+                                            Text("Copy", color = p.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                                         }
                                     }
                                 }
@@ -2081,101 +2113,162 @@ private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
     val item = activeFile ?: return
     if (!visible) return
 
-    val icon = when (item.kind) {
-        "IMAGE" -> Icons.Rounded.Image
-        "EXCEL" -> Icons.Rounded.TableChart
-        else -> Icons.Rounded.Description
+    val uiBanner by vm.ui.collectAsStateWithLifecycle()
+    val bannerBusy = uiBanner.ai == "सोच रही हूँ…" || uiBanner.lastToolStatus?.startsWith("⏳") == true
+
+    val claudeHomeCardBg = if (p.isDark) Color(0xFF1A2236) else Color(0xFFF3F4F6)
+    val cardStroke = if (p.isDark) Color(0xFF2B3754) else Color(0xFFE5E7EB)
+    val badgeBg = when (item.kind) {
+        "EXCEL" -> if (p.isDark) Color(0xFF133827) else Color(0xFFDCFCE7)
+        "PDF" -> if (p.isDark) Color(0xFF3E191D) else Color(0xFFFEE2E2)
+        "IMAGE" -> if (p.isDark) Color(0xFF2A2145) else Color(0xFFEDE9FE)
+        else -> if (p.isDark) Color(0xFF162C4E) else Color(0xFFDBEAFE)
     }
+    val badgeTint = when (item.kind) {
+        "EXCEL" -> if (p.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+        "PDF" -> if (p.isDark) Color(0xFFF87171) else Color(0xFFB91C1C)
+        "IMAGE" -> if (p.isDark) Color(0xFFA78BFA) else Color(0xFF6D28D9)
+        else -> if (p.isDark) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
+    }
+    val prettyTitle = remember(item.name) {
+        val base = item.name.substringBeforeLast('.')
+            .replace(Regex("_\\d{8}_\\d{6}$"), "")
+            .replace('_', ' ')
+            .replace('-', ' ')
+            .trim()
+            .ifBlank { item.name }
+        base.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    }
+    val ext = item.name.substringAfterLast('.', "").uppercase()
+    val kb = (item.sizeBytes / 1024).coerceAtLeast(1)
+    val subLine = when (item.kind) {
+        "EXCEL" -> "Spreadsheet · ${ext.ifBlank { "XLSX" }} · $kb KB"
+        "PDF" -> "Document · PDF · $kb KB"
+        "IMAGE" -> "Image · ${ext.ifBlank { "JPG" }} · $kb KB"
+        else -> "Document · ${ext.ifBlank { "DOCX" }} · $kb KB"
+    }
+
     Surface(
-        color = p.panel,
-        shape = RoundedCornerShape(16.dp),
-        shadowElevation = if (p.isDark) 0.dp else 2.dp,
+        color = claudeHomeCardBg,
+        shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 6.dp)
-            .border(1.dp, p.accentPrimary.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+            .padding(bottom = 8.dp)
+            .border(1.dp, cardStroke, RoundedCornerShape(18.dp))
+            .clickable { MeeraFileVault.openInExternalApp(ctx, item) }
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(11.dp)
         ) {
             Box(
-                Modifier.size(32.dp).clip(RoundedCornerShape(10.dp)).background(p.accentPrimary.copy(alpha = 0.15f)),
+                Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(badgeBg),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(icon, contentDescription = null, tint = p.accentPrimary, modifier = Modifier.size(18.dp))
-            }
-            Column(Modifier.weight(1f)) {
-                Text(item.name, color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${item.kind} • ${(item.sizeBytes / 1024).coerceAtLeast(1)} KB • तैयार है", color = p.accentSuccess, fontSize = 10.5.sp)
-            }
-            if (item.kind == "IMAGE") {
-                val uiNow by vm.ui.collectAsStateWithLifecycle()
-                val isBusyNow = uiNow.ai == "सोच रही हूँ…" || uiNow.lastToolStatus?.startsWith("⏳") == true
-                Surface(
-                    color = if (isBusyNow) p.cardBorder else p.accentPrimary.copy(alpha = 0.15f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.clickable(enabled = !isBusyNow) {
-                        vm.sendTextQuery("अभी जो फोटो शेयर की है उसे WhatsApp स्टेटस लगा दो", speakAloud = true)
+                if (item.kind == "IMAGE") {
+                    Icon(Icons.Rounded.Image, contentDescription = null, tint = badgeTint, modifier = Modifier.size(20.dp))
+                } else {
+                    Canvas(Modifier.size(18.dp)) {
+                        val sw = 1.6.dp.toPx()
+                        val stroke = Stroke(width = sw, cap = StrokeCap.Round)
+                        drawRoundRect(
+                            color = badgeTint,
+                            topLeft = Offset(sw, sw),
+                            size = Size(size.width - sw * 2, size.height - sw * 2),
+                            cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                            style = stroke
+                        )
+                        if (item.kind == "EXCEL") {
+                            drawLine(badgeTint, Offset(sw, size.height * 0.42f), Offset(size.width - sw, size.height * 0.42f), sw)
+                            drawLine(badgeTint, Offset(sw, size.height * 0.70f), Offset(size.width - sw, size.height * 0.70f), sw)
+                            drawLine(badgeTint, Offset(size.width * 0.44f, size.height * 0.42f), Offset(size.width * 0.44f, size.height - sw), sw)
+                        } else {
+                            drawLine(badgeTint, Offset(size.width * 0.28f, size.height * 0.36f), Offset(size.width * 0.72f, size.height * 0.36f), sw, StrokeCap.Round)
+                            drawLine(badgeTint, Offset(size.width * 0.28f, size.height * 0.56f), Offset(size.width * 0.72f, size.height * 0.56f), sw, StrokeCap.Round)
+                            drawLine(badgeTint, Offset(size.width * 0.28f, size.height * 0.74f), Offset(size.width * 0.56f, size.height * 0.74f), sw, StrokeCap.Round)
+                        }
                     }
-                ) {
-                    Text("Status", color = if (isBusyNow) p.textSecondary else p.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                 }
             }
-            val uiBanner by vm.ui.collectAsStateWithLifecycle()
-            val bannerBusy = uiBanner.ai == "सोच रही हूँ…" || uiBanner.lastToolStatus?.startsWith("⏳") == true
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    prettyTitle,
+                    color = p.textPrimary,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    subLine,
+                    color = p.textSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             if (bannerBusy) {
                 Surface(
-                    color = p.warning.copy(alpha = 0.22f),
+                    color = p.warning.copy(alpha = 0.16f),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.clickable { vm.cancelTextQuery() }
                 ) {
-                    Text("⏹ रोकें", color = p.warning, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                    Text("⏹ रोकें", color = p.warning, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
                 }
             } else {
-                if (item.kind == "EXCEL" || item.kind == "PDF" || item.kind == "WORD") {
+                if (item.kind == "IMAGE") {
                     Surface(
-                        color = p.accentPrimary.copy(alpha = 0.16f),
+                        color = if (p.isDark) Color(0xFF133827) else Color(0xFFDCFCE7),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.clickable {
-                            MeeraFileVault.openInExternalApp(ctx, item)
+                            vm.sendTextQuery("इस शेयर की गई इमेज के डेटा से साफ़ Excel शीट बना दो", speakAloud = true)
                         }
                     ) {
-                        Text("खोलें", color = p.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
+                        Text(
+                            "Excel",
+                            color = if (p.isDark) Color(0xFF4ADE80) else Color(0xFF15803D),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
                     }
                 }
-                if (item.kind != "EXCEL") {
-                    Surface(
-                        color = p.accentPrimary.copy(alpha = 0.15f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.clickable {
-                            vm.sendTextQuery("इस फ़ाइल के डेटा से लाइव फ़ॉर्मूला वाली Excel शीट बना दो", speakAloud = true)
-                        }
-                    ) {
-                        Text("Excel", color = p.accentPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
-                    }
-                }
-                Surface(
-                    color = p.accentSuccess.copy(alpha = 0.15f),
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.clickable {
-                        vm.sendTextQuery("इस फ़ाइल को ध्यान से पढ़कर संक्षेप में समझाओ", speakAloud = true)
-                    }
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .clickable { MeeraFileVault.shareExternally(ctx, item) },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text("पढ़ो", color = p.accentSuccess, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                    Canvas(Modifier.size(17.dp)) {
+                        val sw = 1.6.dp.toPx()
+                        val ic = p.textPrimary.copy(alpha = 0.78f)
+                        val cx = size.width / 2f
+                        drawLine(ic, Offset(cx, size.height * 0.14f), Offset(cx, size.height * 0.64f), sw, StrokeCap.Round)
+                        drawLine(ic, Offset(cx - size.width * 0.22f, size.height * 0.34f), Offset(cx, size.height * 0.14f), sw, StrokeCap.Round)
+                        drawLine(ic, Offset(cx + size.width * 0.22f, size.height * 0.34f), Offset(cx, size.height * 0.14f), sw, StrokeCap.Round)
+                        drawLine(ic, Offset(size.width * 0.16f, size.height * 0.60f), Offset(size.width * 0.16f, size.height * 0.86f), sw, StrokeCap.Round)
+                        drawLine(ic, Offset(size.width * 0.84f, size.height * 0.60f), Offset(size.width * 0.84f, size.height * 0.86f), sw, StrokeCap.Round)
+                        drawLine(ic, Offset(size.width * 0.16f, size.height * 0.86f), Offset(size.width * 0.84f, size.height * 0.86f), sw, StrokeCap.Round)
+                    }
                 }
             }
-            Icon(
-                Icons.Rounded.Close,
-                contentDescription = "हटाएँ",
-                tint = p.textSecondary,
-                modifier = Modifier.size(18.dp).clickable { MeeraFileVault.dismissChip() }
-            )
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .clickable { MeeraFileVault.dismissChip() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "हटाएँ", tint = p.textSecondary.copy(alpha = 0.75f), modifier = Modifier.size(16.dp))
+            }
         }
     }
 }
-
 
 private data class ParsedChatFileCard(
     val fileName: String,
