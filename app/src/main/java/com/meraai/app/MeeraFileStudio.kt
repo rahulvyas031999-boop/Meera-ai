@@ -913,16 +913,17 @@ object MeeraFileStudio {
         return cand
     }
 
-    private fun buildWorksheetXml(table: AuditedTable, nsBase: String): String {
+    private fun buildWorksheetXml(table: AuditedTable, nsBase: String, isFirstSheet: Boolean = true): String {
         val rows = table.rows
         val maxCols = rows.maxOfOrNull { it.size } ?: 1
-        val colWidths = IntArray(maxCols) { 12 }
+        val colWidths = IntArray(maxCols) { 14 }
         for (row in rows) {
             for (c in row.indices) {
                 val v = row[c]
-                val effectiveLen = if (v.startsWith("=")) 12 else v.length
-                if (effectiveLen + 4 > colWidths[c]) {
-                    colWidths[c] = (effectiveLen + 4).coerceIn(10, 40)
+                val effectiveLen = if (v.startsWith("=")) 13 else v.length
+                val padded = (effectiveLen + 6).coerceIn(12, 42)
+                if (padded > colWidths[c]) {
+                    colWidths[c] = padded
                 }
             }
         }
@@ -934,9 +935,20 @@ object MeeraFileStudio {
         }
         colsXml.append("</cols>")
 
+        val tabAttr = if (isFirstSheet) " tabSelected=\"1\"" else ""
+        val sheetViewsXml = if (rows.size >= 2) {
+            "<sheetViews><sheetView$tabAttr showGridLines=\"1\" workbookViewId=\"0\">" +
+                "<pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/>" +
+                "<selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/>" +
+                "</sheetView></sheetViews>"
+        } else {
+            "<sheetViews><sheetView$tabAttr showGridLines=\"1\" workbookViewId=\"0\"/></sheetViews>"
+        }
+
         val sheetXml = StringBuilder()
         sheetXml.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
         sheetXml.append("<worksheet xmlns=\"$nsBase/spreadsheetml/2006/main\">")
+        sheetXml.append(sheetViewsXml)
         sheetXml.append(colsXml)
         sheetXml.append("<sheetData>")
 
@@ -946,15 +958,16 @@ object MeeraFileStudio {
             val isSummary = !isHeader && (isSummaryRow(row) || isSectionRow(row))
             val isZebra = !isHeader && !isSummary && (rIdx % 2 == 0)
             val rowH = when {
-                isHeader -> "26"
-                isSummary -> "23"
-                else -> "20"
+                isHeader -> "28"
+                isSummary -> "24"
+                else -> "22"
             }
             sheetXml.append("<row r=\"$rNum\" ht=\"$rowH\" customHeight=\"1\">")
             for ((cIdx, rawVal) in row.withIndex()) {
                 val ref = "${colLetter(cIdx)}$rNum"
                 val trimmed = rawVal.trim()
-                val num = parseNumericValue(trimmed)
+                val isLeadingZeroCode = trimmed.length > 1 && trimmed.startsWith("0") && trimmed.all { it.isDigit() }
+                val num = if (isLeadingZeroCode) null else parseNumericValue(trimmed)
                 val isFormula = trimmed.startsWith("=") && trimmed.length > 1
                 val isSerial = cIdx in table.serialColIndices
 
@@ -963,6 +976,7 @@ object MeeraFileStudio {
                     isHeader -> 1
                     isSummary && (isFormula || num != null) -> if (isDecCol) 8 else 9
                     isSummary -> 7
+                    isLeadingZeroCode -> if (isZebra) 11 else 10
                     isSerial && num != null -> if (isZebra) 6 else 5
                     (isFormula || num != null) && !isDecCol -> if (isZebra) 6 else 5
                     (isFormula || num != null) -> if (isZebra) 4 else 3
@@ -994,7 +1008,15 @@ object MeeraFileStudio {
             }
             sheetXml.append("</row>")
         }
-        sheetXml.append("</sheetData></worksheet>")
+        sheetXml.append("</sheetData>")
+        if (rows.size >= 2 && maxCols >= 1) {
+            val firstSummaryIdx = rows.drop(1).indexOfFirst { isSummaryRow(it) || isSectionRow(it) }
+            val lastFilterRow = if (firstSummaryIdx > 0) (1 + firstSummaryIdx) else rows.size
+            if (lastFilterRow >= 2) {
+                sheetXml.append("<autoFilter ref=\"A1:${colLetter(maxCols - 1)}$lastFilterRow\"/>")
+            }
+        }
+        sheetXml.append("</worksheet>")
         return sheetXml.toString()
     }
 
@@ -1047,34 +1069,36 @@ object MeeraFileStudio {
         val styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
             "<styleSheet xmlns=\"$nsBase/spreadsheetml/2006/main\">\n" +
             "  <fonts count=\"3\">\n" +
-            "    <font><sz val=\"11\"/><color rgb=\"FF1E293B\"/><name val=\"Calibri\"/></font>\n" +
-            "    <font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Calibri\"/></font>\n" +
-            "    <font><b/><sz val=\"11\"/><color rgb=\"FF0F172A\"/><name val=\"Calibri\"/></font>\n" +
+            "    <font><sz val=\"10.5\"/><color rgb=\"FF1F2937\"/><name val=\"Arial\"/></font>\n" +
+            "    <font><b/><sz val=\"10.5\"/><color rgb=\"FFFFFFFF\"/><name val=\"Arial\"/></font>\n" +
+            "    <font><b/><sz val=\"10.5\"/><color rgb=\"FF111827\"/><name val=\"Arial\"/></font>\n" +
             "  </fonts>\n" +
             "  <fills count=\"5\">\n" +
             "    <fill><patternFill patternType=\"none\"/></fill>\n" +
             "    <fill><patternFill patternType=\"gray125\"/></fill>\n" +
-            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1E3A8A\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
-            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF8FAFC\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
-            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFDBEAFE\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
+            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1F2937\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
+            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF9FAFB\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
+            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF1F5F9\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
             "  </fills>\n" +
             "  <borders count=\"3\">\n" +
             "    <border><left/><right/><top/><bottom/><diagonal/></border>\n" +
-            "    <border><left style=\"thin\"><color rgb=\"FFCBD5E1\"/></left><right style=\"thin\"><color rgb=\"FFCBD5E1\"/></right><top style=\"thin\"><color rgb=\"FFCBD5E1\"/></top><bottom style=\"thin\"><color rgb=\"FFCBD5E1\"/></bottom><diagonal/></border>\n" +
-            "    <border><left style=\"thin\"><color rgb=\"FF94A3B8\"/></left><right style=\"thin\"><color rgb=\"FF94A3B8\"/></right><top style=\"medium\"><color rgb=\"FF1E3A8A\"/></top><bottom style=\"medium\"><color rgb=\"FF1E3A8A\"/></bottom><diagonal/></border>\n" +
+            "    <border><left style=\"thin\"><color rgb=\"FFE2E8F0\"/></left><right style=\"thin\"><color rgb=\"FFE2E8F0\"/></right><top style=\"thin\"><color rgb=\"FFE2E8F0\"/></top><bottom style=\"thin\"><color rgb=\"FFE2E8F0\"/></bottom><diagonal/></border>\n" +
+            "    <border><left style=\"thin\"><color rgb=\"FFCBD5E1\"/></left><right style=\"thin\"><color rgb=\"FFCBD5E1\"/></right><top style=\"medium\"><color rgb=\"FF334155\"/></top><bottom style=\"double\"><color rgb=\"FF334155\"/></bottom><diagonal/></border>\n" +
             "  </borders>\n" +
             "  <cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>\n" +
-            "  <cellXfs count=\"10\">\n" +
+            "  <cellXfs count=\"12\">\n" +
             "    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
             "    <xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
             "    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
             "    <xf numFmtId=\"2\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"2\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"2\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
             "    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
             "    <xf numFmtId=\"0\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\"/></xf>\n" +
             "    <xf numFmtId=\"2\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
             "    <xf numFmtId=\"1\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"49\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
+            "    <xf numFmtId=\"49\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
             "  </cellXfs>\n" +
             "</styleSheet>"
 
@@ -1091,7 +1115,7 @@ object MeeraFileStudio {
             put("xl/styles.xml", styles)
             for ((idx, pair) in cleanSheets.withIndex()) {
                 val sNum = idx + 1
-                put("xl/worksheets/sheet$sNum.xml", buildWorksheetXml(pair.second, nsBase))
+                put("xl/worksheets/sheet$sNum.xml", buildWorksheetXml(pair.second, nsBase, idx == 0))
             }
         }
     }
