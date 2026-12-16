@@ -1,4 +1,9 @@
 package com.meraai.app
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.foundation.layout.heightIn
 
 import android.content.ClipData
@@ -1549,11 +1554,28 @@ private fun ChatTabContent(ui: UiState, vm: VoiceViewModel) {
                                     .border(1.dp, if (isUser) p.userBubble else p.cardBorder, RoundedCornerShape(18.dp))
                             ) {
                                 Column(Modifier.padding(12.dp)) {
-                                    Text(
-                                        msg.text,
-                                        color = if (isUser) p.userBubbleText else p.textPrimary,
-                                        fontSize = 14.sp
-                                    )
+                                    val parsedCard = remember(msg.text, isUser) {
+                                        if (!isUser) parseChatFileCard(msg.text) else null
+                                    }
+                                    if (parsedCard != null) {
+                                        ClaudeStyleFileCard(card = parsedCard)
+                                        if (parsedCard.bodyText.isNotBlank()) {
+                                            Spacer(Modifier.height(10.dp))
+                                            Text(
+                                                parsedCard.bodyText,
+                                                color = p.textPrimary,
+                                                fontSize = 14.sp,
+                                                lineHeight = 20.sp
+                                            )
+                                        }
+                                    } else {
+                                        Text(
+                                            msg.text,
+                                            color = if (isUser) p.userBubbleText else p.textPrimary,
+                                            fontSize = 14.sp,
+                                            lineHeight = 20.sp
+                                        )
+                                    }
                                     Spacer(Modifier.height(5.dp))
                                     Row(
                                         Modifier.fillMaxWidth(),
@@ -2155,6 +2177,200 @@ private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
 }
 
 
+private data class ParsedChatFileCard(
+    val fileName: String,
+    val displayTitle: String,
+    val subtitle: String,
+    val kind: String,
+    val bodyText: String
+)
+
+private fun parseChatFileCard(raw: String): ParsedChatFileCard? {
+    val trimmed = raw.trim()
+    val tagMatch = Regex("^\\[\\[MEERA_FILE_CARD\\|([^|]+)\\|([^|]+)\\|([^\\]]*)\\]\\]\\s*").find(trimmed)
+    if (tagMatch != null) {
+        val fName = tagMatch.groupValues[1].trim()
+        val fmt = tagMatch.groupValues[2].trim().uppercase()
+        val body = trimmed.substring(tagMatch.range.last + 1).trim()
+        return buildParsedCardMeta(fName, fmt, body)
+    }
+    if (trimmed.contains("[AI File Studio") || trimmed.contains("Downloads/")) {
+        val fileHit = Regex("(?:Downloads/)?([A-Za-z0-9._-]+\\.(?:xlsx|pdf|docx))", RegexOption.IGNORE_CASE).find(trimmed)
+        if (fileHit != null) {
+            val fName = fileHit.groupValues[1].trim()
+            val low = fName.lowercase()
+            val fmt = when {
+                low.endsWith(".xlsx") -> "EXCEL"
+                low.endsWith(".pdf") -> "PDF"
+                else -> "WORD"
+            }
+            val cleanedBody = trimmed.lines()
+                .filterNot { it.trim().startsWith("📄 [AI File Studio") || it.trim().startsWith("• फ़ाइल:") }
+                .joinToString("\n")
+                .trim()
+            return buildParsedCardMeta(fName, fmt, cleanedBody)
+        }
+    }
+    return null
+}
+
+private fun buildParsedCardMeta(fileName: String, fmt: String, bodyText: String): ParsedChatFileCard {
+    val ext = fileName.substringAfterLast('.', "").uppercase()
+    val base = fileName.substringBeforeLast('.')
+        .replace(Regex("_\\d{8}_\\d{6}$"), "")
+        .replace('_', ' ')
+        .replace('-', ' ')
+        .trim()
+        .ifBlank { fileName }
+    val prettyTitle = base.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    val sub = when (fmt) {
+        "EXCEL" -> "Spreadsheet · ${ext.ifBlank { "XLSX" }}"
+        "PDF" -> "Document · PDF"
+        else -> "Document · ${ext.ifBlank { "DOCX" }}"
+    }
+    return ParsedChatFileCard(fileName, prettyTitle, sub, fmt, bodyText)
+}
+
+private fun openOrShareVaultFile(ctx: Context, fileName: String, shareMode: Boolean) {
+    try {
+        MeeraFileVault.ensureLoaded(ctx)
+        val item = MeeraFileVault.findFile(ctx, fileName)
+        val file = item?.localPath?.let { java.io.File(it) }?.takeIf { it.exists() }
+        if (file == null) {
+            MeeraFileVault.openVaultScreen()
+            Toast.makeText(ctx, "File Vault में फ़ाइल देखें", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        val mime = item.mimeType.ifBlank {
+            when (fileName.substringAfterLast('.', "").lowercase()) {
+                "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                "pdf" -> "application/pdf"
+                "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                else -> "*/*"
+            }
+        }
+        if (shareMode) {
+            val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = android.content.Intent.createChooser(sendIntent, "Share $fileName").apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(chooser)
+        } else {
+            val viewIntent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(viewIntent)
+        }
+    } catch (_: Exception) {
+        MeeraFileVault.openVaultScreen()
+        Toast.makeText(ctx, "फ़ाइल खोलने के लिए File Vault खोला गया", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+private fun ClaudeStyleFileCard(card: ParsedChatFileCard) {
+    val p = LocalMeeraColors.current
+    val ctx = LocalContext.current
+    val cardBg = if (p.isDark) Color(0xFF1A2236) else Color(0xFFF3F4F6)
+    val cardStroke = if (p.isDark) Color(0xFF2B3754) else Color(0xFFE5E7EB)
+    val badgeBg = when (card.kind) {
+        "EXCEL" -> if (p.isDark) Color(0xFF133827) else Color(0xFFDCFCE7)
+        "PDF" -> if (p.isDark) Color(0xFF3E191D) else Color(0xFFFEE2E2)
+        else -> if (p.isDark) Color(0xFF162C4E) else Color(0xFFDBEAFE)
+    }
+    val badgeTint = when (card.kind) {
+        "EXCEL" -> if (p.isDark) Color(0xFF4ADE80) else Color(0xFF15803D)
+        "PDF" -> if (p.isDark) Color(0xFFF87171) else Color(0xFFB91C1C)
+        else -> if (p.isDark) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
+    }
+
+    Surface(
+        color = cardBg,
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, cardStroke, RoundedCornerShape(18.dp))
+            .clickable { openOrShareVaultFile(ctx, card.fileName, shareMode = false) }
+    ) {
+        Row(
+            Modifier.padding(horizontal = 13.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(Modifier.size(18.dp)) {
+                    val sw = 1.6.dp.toPx()
+                    val stroke = Stroke(width = sw, cap = StrokeCap.Round)
+                    drawRoundRect(
+                        color = badgeTint,
+                        topLeft = Offset(sw, sw),
+                        size = Size(size.width - sw * 2, size.height - sw * 2),
+                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
+                        style = stroke
+                    )
+                    if (card.kind == "EXCEL") {
+                        drawLine(badgeTint, Offset(sw, size.height * 0.42f), Offset(size.width - sw, size.height * 0.42f), sw)
+                        drawLine(badgeTint, Offset(sw, size.height * 0.70f), Offset(size.width - sw, size.height * 0.70f), sw)
+                        drawLine(badgeTint, Offset(size.width * 0.44f, size.height * 0.42f), Offset(size.width * 0.44f, size.height - sw), sw)
+                    } else {
+                        drawLine(badgeTint, Offset(size.width * 0.28f, size.height * 0.36f), Offset(size.width * 0.72f, size.height * 0.36f), sw, StrokeCap.Round)
+                        drawLine(badgeTint, Offset(size.width * 0.28f, size.height * 0.56f), Offset(size.width * 0.72f, size.height * 0.56f), sw, StrokeCap.Round)
+                        drawLine(badgeTint, Offset(size.width * 0.28f, size.height * 0.74f), Offset(size.width * 0.56f, size.height * 0.74f), sw, StrokeCap.Round)
+                    }
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = card.displayTitle,
+                    color = p.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = card.subtitle,
+                    color = p.textSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(
+                Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .clickable { openOrShareVaultFile(ctx, card.fileName, shareMode = true) },
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(Modifier.size(18.dp)) {
+                    val sw = 1.6.dp.toPx()
+                    val ic = p.textPrimary.copy(alpha = 0.78f)
+                    val cx = size.width / 2f
+                    drawLine(ic, Offset(cx, size.height * 0.14f), Offset(cx, size.height * 0.64f), sw, StrokeCap.Round)
+                    drawLine(ic, Offset(cx - size.width * 0.22f, size.height * 0.34f), Offset(cx, size.height * 0.14f), sw, StrokeCap.Round)
+                    drawLine(ic, Offset(cx + size.width * 0.22f, size.height * 0.34f), Offset(cx, size.height * 0.14f), sw, StrokeCap.Round)
+                    drawLine(ic, Offset(size.width * 0.16f, size.height * 0.60f), Offset(size.width * 0.16f, size.height * 0.86f), sw, StrokeCap.Round)
+                    drawLine(ic, Offset(size.width * 0.84f, size.height * 0.60f), Offset(size.width * 0.84f, size.height * 0.86f), sw, StrokeCap.Round)
+                    drawLine(ic, Offset(size.width * 0.16f, size.height * 0.86f), Offset(size.width * 0.84f, size.height * 0.86f), sw, StrokeCap.Round)
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun LiveWorkingStatusBanner() {
     val p = LocalMeeraColors.current
@@ -2162,87 +2378,43 @@ private fun LiveWorkingStatusBanner() {
     val running = tasks.firstOrNull { it.status == "RUNNING" } ?: return
 
     val inf = rememberInfiniteTransition(label = "live_work_pulse")
-    val dotAlpha by inf.animateFloat(
-        initialValue = 0.35f,
+    val iconAlpha by inf.animateFloat(
+        initialValue = 0.42f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
-        label = "dot_alpha"
+        animationSpec = infiniteRepeatable(tween(850), RepeatMode.Reverse),
+        label = "icon_alpha"
     )
-    val frac = (running.percent / 100f).coerceIn(0.06f, 1f)
 
-    Surface(
-        color = p.card,
-        shape = RoundedCornerShape(16.dp),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 6.dp)
-            .border(1.dp, Color(0xFFFFB84D).copy(alpha = 0.72f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable { MeeraBackgroundMonitor.openMonitor() }
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
-            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFFFB84D).copy(alpha = dotAlpha))
-                    )
-                    Text(
-                        "✨ काम चल रहा है • ${running.percent}%",
-                        color = Color(0xFFFFB84D),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
-                    )
-                    Text(
-                        "(${running.modelUsed})",
-                        color = p.textSecondary,
-                        fontSize = 10.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Text(
-                    "लाइव देखें ›",
-                    color = p.accentPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(p.cardBorder)
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(frac)
-                        .height(5.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Brush.horizontalGradient(listOf(Color(0xFF5B8CFF), Color(0xFFFFB84D))))
-                )
-            }
-            Text(
-                running.currentStep,
-                color = p.textPrimary,
-                fontSize = 11.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Icon(
+            Icons.Rounded.Schedule,
+            contentDescription = null,
+            tint = p.textSecondary.copy(alpha = iconAlpha),
+            modifier = Modifier.size(16.dp)
+        )
+        Text(
+            text = "${running.currentStep} (${running.percent}%)",
+            color = p.textSecondary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = "›",
+            color = p.textSecondary.copy(alpha = 0.78f),
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }

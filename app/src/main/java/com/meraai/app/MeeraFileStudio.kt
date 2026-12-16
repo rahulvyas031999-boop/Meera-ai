@@ -328,9 +328,16 @@ object MeeraFileStudio {
                 "\n• ⚠️ कन्फ़र्म करें (हैंडराइटिंग डाउट): ${uncertainRows.take(6).joinToString(", ")}"
             } else ""
             val dlNote = if (savedToDownloads) "Downloads/$finalName" else finalName
-            val cardMsg = "📄 [AI File Studio $fmt तैयार • $usedModel]:\n• फ़ाइल: $dlNote\n• विवरण: $summaryNote\n• सेल्फ़-ऑडिट: $auditLog$doubtCard"
+            val cleanBody = buildString {
+                append("आपकी फ़ाइल ").append(finalName).append(" तैयार है और ").append(dlNote).append(" में सेव हो गई है।\n\n")
+                append(summaryNote).append("।")
+                if (auditLog.isNotBlank()) append("\nऑडिट: ").append(auditLog)
+                if (doubtCard.isNotBlank()) append(doubtCard)
+                append("\n\nअगर आप चाहें तो इसे सीधे WhatsApp पर भेज दूँ या इसमें कोई बदलाव कर दूँ।")
+            }
+            val cardMsg = "[[MEERA_FILE_CARD|$finalName|$fmt|$usedModel]]\n$cleanBody"
             MeeraAgentFactory.onDeliverToChat?.invoke("File Studio ($fmt)", cardMsg)
-            MeeraBackgroundMonitor.completeTask(taskId, true, "100% तैयार — $dlNote", cardMsg)
+            MeeraBackgroundMonitor.completeTask(taskId, true, "100% तैयार — $dlNote", cleanBody)
             ToolExecutionResult(
                 true, "create_or_edit_file",
                 "हो गया! मैंने $summaryNote बनाकर $dlNote में सेव कर दिया है।$doubtSpoken चाहें तो अभी WhatsApp पर भेज दूँ?",
