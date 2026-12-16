@@ -620,6 +620,12 @@ object MeeraTools {
         )
         funcs.put(
             JSONObject()
+                .put("name", "get_current_time")
+                .put("description", "Get the exact current local time, date, day of week, and timezone directly from the user's phone clock (e.g., India / IST). ALWAYS call this immediately whenever the user asks 'time kya hua hai?', 'kitne baje hain?', 'aaj tarikh kya hai?', or 'aaj kaun sa din hai?' instead of guessing.")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+        )
+        funcs.put(
+            JSONObject()
                 .put("name", "save_context_graph_relation")
                 .put("description", "Save a structured relationship into Meera's SQLite Context & Contact Graph (e.g., PERSON Rahul --SELF_NUMBER--> CONTACT +91..., WORK Weight Register --FORMAT_PREF--> PREF 0.00 decimals).")
                 .put("parameters", JSONObject().put("type", "OBJECT")
@@ -1518,6 +1524,26 @@ object MeeraTools {
                         ToolExecutionResult(true, name, "फ़ाइल एक्सपोर्ट करने में दिक्कत आई।", "ERROR: Failed to export file.")
                     }
                 }
+            }
+            "get_current_time" -> {
+                val tz = java.util.TimeZone.getDefault()
+                val cal = java.util.Calendar.getInstance(tz)
+                val now = cal.time
+                val time12 = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.US).apply { timeZone = tz }.format(now)
+                val dateStr = java.text.SimpleDateFormat("EEEE, dd MMMM yyyy", java.util.Locale.US).apply { timeZone = tz }.format(now)
+                val hr = cal.get(java.util.Calendar.HOUR_OF_DAY)
+                val periodHi = when (hr) {
+                    in 5..11 -> "सुबह"
+                    in 12..16 -> "दोपहर"
+                    in 17..20 -> "शाम"
+                    else -> "रात"
+                }
+                val tzShort = tz.getDisplayName(tz.inDaylightTime(now), java.util.TimeZone.SHORT, java.util.Locale.US)
+                val spoken = "अभी $periodHi के $time12 बज रहे हैं ($dateStr)।"
+                ToolExecutionResult(
+                    true, name, spoken,
+                    "VERIFIED_SUCCESS: Exact local device time right now is $time12 ($periodHi) | Date: $dateStr | Timezone: ${tz.id} ($tzShort). Speak this exact local time naturally."
+                )
             }
             "live_web_search" -> {
                 val q = args.optString("query", "").trim()
