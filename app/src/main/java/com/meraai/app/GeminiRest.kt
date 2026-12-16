@@ -362,17 +362,38 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
         gfMode: Boolean = true
     ): ByteArray = withContext(Dispatchers.IO) {
         var last: Exception? = null
+        val rawLow = text.lowercase()
+        val hasFunnyCue = listOf(
+            "हाहा", "हेहे", "haha", "hehe", "lol", "😂", "🤣", "😜", "😉",
+            "मज़ाक", "मजाक", "mazaak", "mazak", "नखरा", "nakhra", "hmph", "चुलबुल"
+        ).any { rawLow.contains(it) }
+        val hasSeriousOrTeachCue = listOf(
+            "sorry", "सॉरी", "माफ़", "माफ", "एरर", "error", "दिक्कत", "परेशान", "उदास", "थक",
+            "python", "code", "coding", "excel", "pdf", "step-by-step", "basic", "variable", "program", "report"
+        ).any { rawLow.contains(it) }
+        val ttsCleanText = text
+            .replace(Regex("[*_`#~|]+"), "")
+            .replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), " ")
+            .replace(Regex("[\\u2600-\\u27BF\\uFE0F]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .ifBlank { text }
+
         val stylePrompt = when (Cfg.activeVoiceStyle) {
-            "ROMANTIC_SOFT" -> "very soft, romantic, deeply affectionate, warm, and tender"
-            "PLAYFUL_NAKHRA" -> "playful, teasing, cute, lively, and expressive with a light smile"
+            "ROMANTIC_SOFT" -> "soft, warm, affectionate, gentle conversational tone; no forced laughing"
+            "PLAYFUL_NAKHRA" -> "warm, lively, subtly teasing companion tone with a light smile; laugh only if text actually has laughter"
             "WHISPER_INTIMATE" -> "soft, breathy, close-mic whisper, gentle, and intimate"
-            "ENERGETIC_CHEERFUL" -> "bright, energetic, excited, upbeat, and cheerful"
-            "CALM_SOOTHING" -> "calm, slow-paced, soothing, peaceful, and comforting"
+            "ENERGETIC_CHEERFUL" -> "bright, clear, upbeat, friendly tone; steady pacing without unprompted giggling"
+            "CALM_SOOTHING" -> "calm, steady, soothing, peaceful, and comforting"
             "BOLD_COMMANDING" -> "deep, bold, authoritative, powerful, and fearless"
             else -> when (persona) {
                 "Jarvis" -> "crisp, composed, intelligent, confident, and sharp"
                 "Rudra" -> "deep, bold, commanding, fearless, and grounded"
-                else -> if (gfMode) "warm, playful, affectionate, expressive, and natural like a close companion" else "warm, friendly, natural, and conversational"
+                else -> if (gfMode && hasFunnyCue && !hasSeriousOrTeachCue) {
+                    "warm, natural, lightly smiling and gently playful companion tone; keep any chuckle subtle and genuine"
+                } else {
+                    "warm, calm, clear, natural conversational Hindi and Hinglish companion tone; steady pacing with NO unprompted laughing, NO giggling, and NO exaggerated oh or ah sounds"
+                }
             }
         }
         val ttsList = (listOf(preferredTts) + Cfg.TTS_MODELS).distinct()
@@ -380,7 +401,7 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
             val styles = if (ttsModel.startsWith("gemini-3.8")) listOf(true, false) else listOf(false)
             for (withStyle in styles) {
                 try {
-                    val part = JSONObject().put("text", text)
+                    val part = JSONObject().put("text", ttsCleanText)
                     if (withStyle) part.put("speechMetadata", JSONObject().put("style", stylePrompt))
                     val body = JSONObject()
                         .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(part))))

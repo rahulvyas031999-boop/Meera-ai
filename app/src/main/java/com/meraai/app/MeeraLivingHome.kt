@@ -26,10 +26,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -94,24 +92,24 @@ object MeeraHomeVisualPrefs {
     val COLOR_PRESETS = listOf(
         OrbColorPreset(
             id = "OCEAN",
-            label = "Ocean Blue",
-            core = Color(0xFF38BDF8),
-            mid = Color(0xFF4F46E5),
-            accent = Color(0xFFA78BFA)
+            label = "Ocean Aurora",
+            core = Color(0xFF47E1FF),
+            mid = Color(0xFF60A5FA),
+            accent = Color(0xFFC084FC)
         ),
         OrbColorPreset(
             id = "EMERALD",
-            label = "Aurora Mint",
+            label = "Mint Aurora",
             core = Color(0xFF34D399),
-            mid = Color(0xFF0D9488),
+            mid = Color(0xFF2DD4BF),
             accent = Color(0xFF38BDF8)
         ),
         OrbColorPreset(
             id = "ROSE",
             label = "Sunset Rose",
             core = Color(0xFFFB7185),
-            mid = Color(0xFFEC4899),
-            accent = Color(0xFF8B5CF6)
+            mid = Color(0xFFF472B6),
+            accent = Color(0xFFA78BFA)
         )
     )
 
@@ -172,9 +170,9 @@ fun MeeraOrbAvatarSwitchPill(
     onSelect: (String) -> Unit
 ) {
     val p = LocalMeeraColors.current
-    val trackBg = if (p.isDark) Color(0xFF1A243B) else Color(0xFFE6ECF5)
+    val trackBg = if (p.isDark) Color(0xFF1A243B) else Color(0xFFE4ECF7)
     val activeBg = if (p.isDark) Color(0xFF2B3A5E) else Color.White
-    val borderCol = if (p.isDark) Color(0xFF2B3A5C) else Color(0xFFD9E3F0)
+    val borderCol = if (p.isDark) Color(0xFF2B3A5C) else Color(0xFFD5E1F0)
 
     Row(
         modifier = Modifier
@@ -213,23 +211,23 @@ fun MeeraOrbColorDotsRow(
     val p = LocalMeeraColors.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
         modifier = Modifier
-            .clip(RoundedCornerShape(20.dp))
-            .background(if (p.isDark) Color(0xFF151F34).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.72f))
-            .border(1.dp, if (p.isDark) Color(0xFF253352) else Color(0xFFE2E8F0), RoundedCornerShape(20.dp))
-            .padding(horizontal = 11.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (p.isDark) Color(0xFF151F34).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.72f))
+            .border(0.8.dp, if (p.isDark) Color(0xFF263556) else Color(0xFFDCE5F2), RoundedCornerShape(16.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         MeeraHomeVisualPrefs.COLOR_PRESETS.forEach { preset ->
             val selected = preset.id == selectedColorId
             Box(
                 modifier = Modifier
-                    .size(if (selected) 22.dp else 18.dp)
+                    .size(if (selected) 15.dp else 12.dp)
                     .clip(CircleShape)
                     .background(Brush.linearGradient(listOf(preset.core, preset.mid, preset.accent)))
                     .border(
-                        width = if (selected) 2.2.dp else 1.dp,
-                        color = if (selected) p.textPrimary else Color.White.copy(alpha = 0.65f),
+                        width = if (selected) 1.8.dp else 0.8.dp,
+                        color = if (selected) p.textPrimary else Color.White.copy(alpha = 0.75f),
                         shape = CircleShape
                     )
                     .clickable { onSelectColor(preset.id) }
@@ -329,152 +327,197 @@ private fun MeeraFluidLivingOrb(
     accent: Color,
     isDark: Boolean
 ) {
-    val inf = rememberInfiniteTransition(label = "fluid_orb_inf")
+    val inf = rememberInfiniteTransition(label = "aurora_orb_inf")
     val spin by inf.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing), RepeatMode.Restart),
-        label = "orb_spin"
+        animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing), RepeatMode.Restart),
+        label = "a_spin"
     )
     val counterSpin by inf.animateFloat(
         initialValue = 360f,
         targetValue = 0f,
-        animationSpec = infiniteRepeatable(tween(13000, easing = LinearEasing), RepeatMode.Restart),
-        label = "orb_cspin"
+        animationSpec = infiniteRepeatable(tween(15000, easing = LinearEasing), RepeatMode.Restart),
+        label = "a_cspin"
     )
     val breathe by inf.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "orb_breathe"
+        animationSpec = infiniteRepeatable(tween(2600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "a_breathe"
     )
     val ripple by inf.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Restart),
-        label = "orb_ripple"
+        animationSpec = infiniteRepeatable(tween(3400, easing = LinearEasing), RepeatMode.Restart),
+        label = "a_ripple"
     )
 
     val activeBoost = when (state) {
-        VState.ASSISTANT_SPEAKING, VState.USER_SPEAKING -> 0.14f + level * 0.22f
+        VState.ASSISTANT_SPEAKING, VState.USER_SPEAKING -> 0.14f + level * 0.24f
         VState.LISTENING -> 0.06f + level * 0.15f
         VState.PROCESSING -> 0.10f
         else -> 0.02f
     }
 
     Box(
-        modifier = Modifier.size(236.dp),
+        modifier = Modifier.size(264.dp),
         contentAlignment = Alignment.Center
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val c = center
-            val baseR = size.minDimension * (0.31f + breathe * 0.018f + activeBoost * 0.16f)
+            val baseR = size.minDimension * (0.29f + breathe * 0.015f + activeBoost * 0.14f)
+            val rad1 = spin * (PI / 180.0)
+            val rad2 = counterSpin * (PI / 180.0)
 
-            // Outer translucent ambient glow
+            // 1. Soft atmospheric sky-aurora mist glow
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        core.copy(alpha = if (isDark) 0.38f else 0.26f),
-                        accent.copy(alpha = if (isDark) 0.18f else 0.12f),
+                        core.copy(alpha = if (isDark) 0.32f else 0.26f),
+                        accent.copy(alpha = if (isDark) 0.18f else 0.14f),
                         Color.Transparent
                     ),
                     center = c,
-                    radius = baseR * 1.65f
+                    radius = baseR * 1.72f
                 ),
-                radius = baseR * 1.65f,
+                radius = baseR * 1.72f,
                 center = c
             )
 
-            // Concentric frosted halo ripple rings
-            val ringAlphaBase = if (isDark) 0.22f else 0.42f
-            for (k in 0..1) {
-                val p = (ripple + k * 0.5f) % 1f
-                val rr = baseR * (1.06f + p * 0.52f)
-                drawCircle(
-                    color = (if (isDark) core else Color.White).copy(alpha = (1f - p) * ringAlphaBase),
-                    radius = rr,
-                    center = c,
-                    style = Stroke(width = 1.6.dp.toPx())
-                )
-            }
+            // 2. Three airy frosted concentric halo rings (like the sample!)
+            val haloColor = if (isDark) core else Color.White
             drawCircle(
-                color = (if (isDark) accent else Color.White).copy(alpha = if (isDark) 0.20f else 0.55f),
-                radius = baseR * 1.24f,
+                color = haloColor.copy(alpha = if (isDark) 0.14f else 0.52f),
+                radius = baseR * 1.54f,
                 center = c,
                 style = Stroke(width = 1.2.dp.toPx())
             )
+            drawCircle(
+                color = haloColor.copy(alpha = if (isDark) 0.22f else 0.72f),
+                radius = baseR * 1.30f,
+                center = c,
+                style = Stroke(width = 1.6.dp.toPx())
+            )
+            drawCircle(
+                color = haloColor.copy(alpha = if (isDark) 0.28f else 0.85f),
+                radius = baseR * 1.12f,
+                center = c,
+                style = Stroke(width = 1.4.dp.toPx())
+            )
+            val rr = baseR * (1.06f + ripple * 0.56f)
+            drawCircle(
+                color = (if (isDark) accent else Color.White).copy(alpha = (1f - ripple) * (if (isDark) 0.28f else 0.65f)),
+                radius = rr,
+                center = c,
+                style = Stroke(width = 1.8.dp.toPx())
+            )
 
-            // Main luminous 3D fluid sphere body
+            // 3. Translucent volumetric plasma core (4 overlapping orbiting light clouds — NO flat solid ball!)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.85f),
-                        core.copy(alpha = 0.92f),
-                        mid.copy(alpha = 0.88f),
-                        accent.copy(alpha = 0.80f)
+                        core.copy(alpha = if (isDark) 0.52f else 0.44f),
+                        mid.copy(alpha = if (isDark) 0.46f else 0.38f),
+                        accent.copy(alpha = if (isDark) 0.34f else 0.26f),
+                        Color.Transparent
                     ),
-                    center = Offset(c.x - baseR * 0.24f, c.y - baseR * 0.24f),
-                    radius = baseR * 1.28f
+                    center = c,
+                    radius = baseR * 1.05f
                 ),
-                radius = baseR,
+                radius = baseR * 1.02f,
                 center = c
             )
 
-            // Swirling luminous energy ribbons inside sphere
-            rotate(spin, pivot = c) {
-                drawOval(
-                    brush = Brush.sweepGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = 0.72f), core.copy(alpha = 0.85f), Color.Transparent),
-                        center = c
-                    ),
-                    topLeft = Offset(c.x - baseR * 0.86f, c.y - baseR * 0.52f),
-                    size = Size(baseR * 1.72f, baseR * 1.04f),
-                    style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-            rotate(counterSpin + 52f, pivot = c) {
-                drawOval(
-                    brush = Brush.sweepGradient(
-                        listOf(Color.Transparent, accent.copy(alpha = 0.82f), Color.White.copy(alpha = 0.65f), Color.Transparent),
-                        center = c
-                    ),
-                    topLeft = Offset(c.x - baseR * 0.54f, c.y - baseR * 0.84f),
-                    size = Size(baseR * 1.08f, baseR * 1.68f),
-                    style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-            rotate(spin * 0.65f + 115f, pivot = c) {
-                drawOval(
-                    brush = Brush.sweepGradient(
-                        listOf(Color.Transparent, Color.White.copy(alpha = 0.58f), mid.copy(alpha = 0.70f), Color.Transparent),
-                        center = c
-                    ),
-                    topLeft = Offset(c.x - baseR * 0.74f, c.y - baseR * 0.68f),
-                    size = Size(baseR * 1.48f, baseR * 1.36f),
-                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
-                )
+            val cloud1 = Offset(c.x + (cos(rad1) * baseR * 0.26f).toFloat(), c.y + (sin(rad1) * baseR * 0.22f).toFloat())
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(core.copy(alpha = 0.78f), core.copy(alpha = 0.25f), Color.Transparent),
+                    center = cloud1,
+                    radius = baseR * 0.78f
+                ),
+                radius = baseR * 0.78f,
+                center = cloud1
+            )
+
+            val cloud2 = Offset(c.x + (cos(rad2 + 2.2) * baseR * 0.28f).toFloat(), c.y + (sin(rad2 + 2.2) * baseR * 0.24f).toFloat())
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(accent.copy(alpha = 0.72f), accent.copy(alpha = 0.20f), Color.Transparent),
+                    center = cloud2,
+                    radius = baseR * 0.76f
+                ),
+                radius = baseR * 0.76f,
+                center = cloud2
+            )
+
+            val cloud3 = Offset(c.x - (cos(rad1 * 0.7) * baseR * 0.22f).toFloat(), c.y - (sin(rad1 * 0.7) * baseR * 0.22f).toFloat())
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.58f), mid.copy(alpha = 0.22f), Color.Transparent),
+                    center = cloud3,
+                    radius = baseR * 0.62f
+                ),
+                radius = baseR * 0.62f,
+                center = cloud3
+            )
+
+            // 4. Five flowing silky energy ribbons (double-pass soft glow + crisp luminous core)
+            val ribbonConfigs = listOf(
+                Triple(spin, 1.80f to 1.08f, core),
+                Triple(counterSpin + 42f, 1.12f to 1.76f, accent),
+                Triple(spin * 0.72f + 98f, 1.66f to 1.28f, Color.White),
+                Triple(counterSpin * 0.60f + 150f, 1.48f to 0.92f, core),
+                Triple(spin * 1.15f + 210f, 0.96f to 1.54f, accent)
+            )
+            ribbonConfigs.forEachIndexed { idx, (ang, ratioPair, col) ->
+                val rw = baseR * ratioPair.first
+                val rh = baseR * ratioPair.second
+                val tl = Offset(c.x - rw / 2f, c.y - rh / 2f)
+                val sz = Size(rw, rh)
+                rotate(ang, pivot = c) {
+                    drawOval(
+                        brush = Brush.sweepGradient(
+                            listOf(Color.Transparent, col.copy(alpha = 0.30f), Color.White.copy(alpha = 0.34f), col.copy(alpha = 0.20f), Color.Transparent),
+                            center = c
+                        ),
+                        topLeft = tl,
+                        size = sz,
+                        style = Stroke(width = (6.5f + idx % 2 * 2f).dp.toPx(), cap = StrokeCap.Round)
+                    )
+                    drawOval(
+                        brush = Brush.sweepGradient(
+                            listOf(Color.Transparent, Color.White.copy(alpha = 0.88f), col.copy(alpha = 0.85f), Color.Transparent),
+                            center = c
+                        ),
+                        topLeft = tl,
+                        size = sz,
+                        style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
+                    )
+                }
             }
 
-            // Orbiting micro starlight particles
-            for (i in 0 until 18) {
-                val ang = ((spin * (if (i % 2 == 0) 1f else -0.7f)) + i * 20f) * (PI / 180.0)
-                val dist = baseR * (0.42f + (i % 5) * 0.14f)
+            // 5. Delicate stardust sparkles drifting inside the aurora sphere
+            for (i in 0 until 28) {
+                val speed = if (i % 2 == 0) 0.9f else -0.65f
+                val ang = ((spin * speed) + i * 13.5f) * (PI / 180.0)
+                val dist = baseR * (0.28f + ((i * 7) % 10) * 0.068f)
                 val px = c.x + (cos(ang) * dist).toFloat()
-                val py = c.y + (sin(ang) * dist * 0.86).toFloat()
-                val dotR = (1.3f + (i % 3) * 0.75f).dp.toPx()
+                val py = c.y + (sin(ang) * dist * 0.90).toFloat()
+                val dotR = (0.9f + (i % 3) * 0.55f).dp.toPx()
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.55f + (i % 3) * 0.14f),
+                    color = Color.White.copy(alpha = 0.48f + (i % 4) * 0.12f),
                     radius = dotR,
                     center = Offset(px, py)
                 )
             }
 
-            // Soft 3D glass rim highlight
+            // 6. Subtle crystalline glass edge highlight
             drawCircle(
-                color = Color.White.copy(alpha = 0.45f),
-                radius = baseR,
+                color = Color.White.copy(alpha = if (isDark) 0.25f else 0.60f),
+                radius = baseR * 0.98f,
                 center = c,
-                style = Stroke(width = 1.4.dp.toPx())
+                style = Stroke(width = 1.1.dp.toPx())
             )
         }
     }
@@ -516,24 +559,23 @@ private fun MeeraAnimatedAvatarStage(
     val speakAmp = if (isSpeaking) (0.25f + level * 0.75f).coerceIn(0.2f, 1f) else 0f
 
     Box(
-        modifier = Modifier.size(236.dp),
+        modifier = Modifier.size(264.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Voice-reactive aura & rotating halo ring behind avatar
         Canvas(Modifier.fillMaxSize()) {
             val c = center
-            val ringR = size.minDimension * (0.38f + breathe * 0.014f + level * 0.055f)
+            val ringR = size.minDimension * (0.37f + breathe * 0.014f + level * 0.05f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        core.copy(alpha = if (isDark) 0.34f else 0.24f),
-                        accent.copy(alpha = if (isDark) 0.16f else 0.12f),
+                        core.copy(alpha = if (isDark) 0.30f else 0.22f),
+                        accent.copy(alpha = if (isDark) 0.14f else 0.12f),
                         Color.Transparent
                     ),
                     center = c,
-                    radius = ringR * 1.38f
+                    radius = ringR * 1.42f
                 ),
-                radius = ringR * 1.38f,
+                radius = ringR * 1.42f,
                 center = c
             )
             rotate(spin, pivot = c) {
@@ -548,17 +590,16 @@ private fun MeeraAnimatedAvatarStage(
                 )
             }
             drawCircle(
-                color = Color.White.copy(alpha = if (isDark) 0.20f else 0.65f),
-                radius = ringR * 1.10f,
+                color = Color.White.copy(alpha = if (isDark) 0.22f else 0.75f),
+                radius = ringR * 1.12f,
                 center = c,
-                style = Stroke(width = 1.2.dp.toPx())
+                style = Stroke(width = 1.3.dp.toPx())
             )
         }
 
-        // Circular Portrait Frame
         Box(
             modifier = Modifier
-                .size(164.dp)
+                .size(176.dp)
                 .clip(CircleShape)
                 .background(
                     Brush.verticalGradient(
@@ -568,7 +609,7 @@ private fun MeeraAnimatedAvatarStage(
                         )
                     )
                 )
-                .border(2.5.dp, Color.White.copy(alpha = if (isDark) 0.35f else 0.90f), CircleShape),
+                .border(2.5.dp, Color.White.copy(alpha = if (isDark) 0.35f else 0.92f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (customBitmap != null) {
@@ -579,13 +620,11 @@ private fun MeeraAnimatedAvatarStage(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                // Built-in Charming Animated Companion Portrait (blinking + breathing + speaking smile)
                 Canvas(Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
                     val bobY = breathe * 3.dp.toPx()
 
-                    // Soft backdrop halo
                     drawCircle(
                         brush = Brush.radialGradient(
                             listOf(core.copy(alpha = 0.22f), Color.Transparent),
@@ -593,30 +632,22 @@ private fun MeeraAnimatedAvatarStage(
                             radius = w * 0.52f
                         )
                     )
-
-                    // Back wavy hair volume
                     drawOval(
                         color = Color(0xFF2B1D1A),
                         topLeft = Offset(w * 0.16f, h * 0.14f + bobY),
                         size = Size(w * 0.68f, h * 0.72f)
                     )
-
-                    // Shoulders & cozy pastel sweater
                     drawOval(
                         brush = Brush.verticalGradient(listOf(core.copy(alpha = 0.75f), mid.copy(alpha = 0.85f))),
                         topLeft = Offset(w * 0.12f, h * 0.72f + bobY * 0.6f),
                         size = Size(w * 0.76f, h * 0.42f)
                     )
-
-                    // Neck
                     drawRoundRect(
                         color = Color(0xFFE5AE8B),
                         topLeft = Offset(w * 0.43f, h * 0.61f + bobY),
                         size = Size(w * 0.14f, h * 0.16f),
                         cornerRadius = CornerRadius(12f, 12f)
                     )
-
-                    // Face
                     drawOval(
                         brush = Brush.radialGradient(
                             listOf(Color(0xFFFAD0B4), Color(0xFFECB28C)),
@@ -626,12 +657,9 @@ private fun MeeraAnimatedAvatarStage(
                         topLeft = Offset(w * 0.27f, h * 0.24f + bobY),
                         size = Size(w * 0.46f, h * 0.45f)
                     )
-
-                    // Soft rosy cheeks
                     drawCircle(Color(0xFFF48FB1).copy(alpha = 0.28f), radius = w * 0.062f, center = Offset(w * 0.34f, h * 0.51f + bobY))
                     drawCircle(Color(0xFFF48FB1).copy(alpha = 0.28f), radius = w * 0.062f, center = Offset(w * 0.66f, h * 0.51f + bobY))
 
-                    // Hair bangs framing forehead
                     val bangs = Path().apply {
                         moveTo(w * 0.24f, h * 0.40f + bobY)
                         quadraticBezierTo(w * 0.30f, h * 0.18f + bobY, w * 0.52f, h * 0.21f + bobY)
@@ -641,16 +669,12 @@ private fun MeeraAnimatedAvatarStage(
                         close()
                     }
                     drawPath(bangs, color = Color(0xFF2B1D1A))
-
-                    // Small traditional bindi dot
                     drawCircle(color = Color(0xFF9F1239), radius = w * 0.012f, center = Offset(w * 0.50f, h * 0.385f + bobY))
 
-                    // Eyebrows
                     val browStroke = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
                     drawLine(Color(0xFF2B1D1A), Offset(w * 0.35f, h * 0.405f + bobY), Offset(w * 0.44f, h * 0.398f + bobY), browStroke.width, StrokeCap.Round)
                     drawLine(Color(0xFF2B1D1A), Offset(w * 0.56f, h * 0.398f + bobY), Offset(w * 0.65f, h * 0.405f + bobY), browStroke.width, StrokeCap.Round)
 
-                    // Expressive blinking eyes
                     val eyeY = h * 0.455f + bobY
                     if (isBlinking) {
                         drawLine(Color(0xFF2B1D1A), Offset(w * 0.36f, eyeY), Offset(w * 0.44f, eyeY), 2.4.dp.toPx(), StrokeCap.Round)
@@ -664,7 +688,6 @@ private fun MeeraAnimatedAvatarStage(
                         }
                     }
 
-                    // Warm smile / animated speaking lips
                     val mouthY = h * 0.565f + bobY
                     if (isSpeaking && speakAmp > 0.25f) {
                         val openH = (w * 0.025f + speakAmp * w * 0.032f)
@@ -684,11 +707,10 @@ private fun MeeraAnimatedAvatarStage(
             }
         }
 
-        // Subtle Gallery Avatar Picker Pill at bottom-right of ring
         Row(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 26.dp, bottom = 22.dp),
+                .padding(end = 28.dp, bottom = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -738,10 +760,11 @@ fun MeeraCompanionGlassCardsRow(
     }
     val (timeText, dayText, isNight) = remember(nowTick) {
         val cal = Calendar.getInstance()
-        val t = SimpleDateFormat("hh:mm a", Locale.US).format(Date())
-        val d = SimpleDateFormat("EEE, dd MMM", Locale.US).format(Date())
+        val t = SimpleDateFormat("hh:mm", Locale.US).format(Date())
+        val ampm = SimpleDateFormat("a", Locale.US).format(Date())
+        val d = SimpleDateFormat("dd MMM", Locale.US).format(Date())
         val hr = cal.get(Calendar.HOUR_OF_DAY)
-        Triple(t, d, hr < 6 || hr >= 19)
+        Triple("$t $ampm", d, hr < 6 || hr >= 19)
     }
 
     val moodCycles = remember {
@@ -761,36 +784,50 @@ fun MeeraCompanionGlassCardsRow(
         else -> moodCycles.firstOrNull { it.first == activeStyle }?.second ?: "खुश"
     }
 
-    val glassBg = if (p.isDark) Color(0xFF151F35).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.88f)
-    val glassBorder = if (p.isDark) Color(0xFF263556) else Color(0xFFE3EAF4)
+    val glassBg = if (p.isDark) Color(0xFF151F35).copy(alpha = 0.90f) else Color.White.copy(alpha = 0.92f)
+    val glassBorder = if (p.isDark) Color(0xFF263556) else Color(0xFFE4ECF7)
 
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
     ) {
-        // Card 1: Local Time & Tap for Weather Briefing
+        // Card 1: Compact Horizontal Time & Weather Briefing Card
         Surface(
             color = glassBg,
             shape = RoundedCornerShape(18.dp),
-            shadowElevation = if (p.isDark) 0.dp else 2.dp,
+            shadowElevation = if (p.isDark) 0.dp else 3.dp,
             modifier = Modifier
-                .weight(1f)
+                .weight(1.12f)
                 .border(1.dp, glassBorder, RoundedCornerShape(18.dp))
                 .clickable { onWeatherTap() }
         ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Canvas(Modifier.size(20.dp)) {
-                    val sw = 1.7.dp.toPx()
-                    val ic = if (isNight) Color(0xFF818CF8) else Color(0xFFF59E0B)
+            Row(
+                Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Canvas(Modifier.size(22.dp)) {
+                    val sw = 1.6.dp.toPx()
                     if (isNight) {
-                        drawCircle(ic, radius = size.minDimension * 0.34f, center = center, style = Stroke(sw))
-                        drawCircle(ic, radius = size.minDimension * 0.10f, center = Offset(size.width * 0.78f, size.height * 0.24f))
+                        val ic = Color(0xFF6366F1)
+                        val moon = Path().apply {
+                            moveTo(size.width * 0.56f, size.height * 0.16f)
+                            quadraticBezierTo(size.width * 0.14f, size.height * 0.24f, size.width * 0.22f, size.height * 0.64f)
+                            quadraticBezierTo(size.width * 0.32f, size.height * 0.92f, size.width * 0.78f, size.height * 0.78f)
+                            quadraticBezierTo(size.width * 0.44f, size.height * 0.74f, size.width * 0.42f, size.height * 0.44f)
+                            quadraticBezierTo(size.width * 0.42f, size.height * 0.28f, size.width * 0.56f, size.height * 0.16f)
+                            close()
+                        }
+                        drawPath(moon, color = ic, style = Stroke(sw, cap = StrokeCap.Round))
+                        drawLine(ic, Offset(size.width * 0.78f, size.height * 0.18f), Offset(size.width * 0.78f, size.height * 0.34f), sw * 0.85f, StrokeCap.Round)
+                        drawLine(ic, Offset(size.width * 0.70f, size.height * 0.26f), Offset(size.width * 0.86f, size.height * 0.26f), sw * 0.85f, StrokeCap.Round)
                     } else {
+                        val ic = Color(0xFFF59E0B)
                         drawCircle(ic, radius = size.minDimension * 0.22f, center = center, style = Stroke(sw))
                         for (a in 0 until 8) {
                             val rad = a * PI / 4.0
-                            val r1 = size.minDimension * 0.33f
-                            val r2 = size.minDimension * 0.45f
+                            val r1 = size.minDimension * 0.34f
+                            val r2 = size.minDimension * 0.46f
                             drawLine(
                                 ic,
                                 Offset(center.x + (cos(rad) * r1).toFloat(), center.y + (sin(rad) * r1).toFloat()),
@@ -801,47 +838,55 @@ fun MeeraCompanionGlassCardsRow(
                         }
                     }
                 }
-                Text(timeText, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(dayText, color = p.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Column(Modifier.weight(1f)) {
+                    Text(timeText, color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(dayText, color = p.textSecondary, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
 
-        // Card 2: Memories
+        // Card 2: Compact Horizontal Memories Card
         Surface(
             color = glassBg,
             shape = RoundedCornerShape(18.dp),
-            shadowElevation = if (p.isDark) 0.dp else 2.dp,
+            shadowElevation = if (p.isDark) 0.dp else 3.dp,
             modifier = Modifier
-                .weight(1f)
+                .weight(0.94f)
                 .border(1.dp, glassBorder, RoundedCornerShape(18.dp))
                 .clickable { onMemoriesTap() }
         ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Canvas(Modifier.size(20.dp)) {
-                    val sw = 1.7.dp.toPx()
+            Row(
+                Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Canvas(Modifier.size(22.dp)) {
+                    val sw = 1.6.dp.toPx()
                     val ic = Color(0xFF6366F1)
                     drawRoundRect(
                         ic,
-                        topLeft = Offset(size.width * 0.18f, size.height * 0.14f),
-                        size = Size(size.width * 0.64f, size.height * 0.72f),
+                        topLeft = Offset(size.width * 0.16f, size.height * 0.12f),
+                        size = Size(size.width * 0.68f, size.height * 0.76f),
                         cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx()),
                         style = Stroke(sw)
                     )
-                    drawLine(ic, Offset(size.width * 0.34f, size.height * 0.38f), Offset(size.width * 0.66f, size.height * 0.38f), sw, StrokeCap.Round)
+                    drawLine(ic, Offset(size.width * 0.34f, size.height * 0.38f), Offset(size.width * 0.68f, size.height * 0.38f), sw, StrokeCap.Round)
                     drawLine(ic, Offset(size.width * 0.34f, size.height * 0.58f), Offset(size.width * 0.58f, size.height * 0.58f), sw, StrokeCap.Round)
                 }
-                Text("${ui.memoryCount}", color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                Text("यादें", color = p.textSecondary, fontSize = 11.sp, maxLines = 1)
+                Column(Modifier.weight(1f)) {
+                    Text("${ui.memoryCount}", color = p.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("यादें", color = p.textSecondary, fontSize = 10.5.sp, maxLines = 1)
+                }
             }
         }
 
-        // Card 3: Live Mood (Tap to cycle Meera's voice mood)
+        // Card 3: Compact Horizontal Mood Switcher Card
         Surface(
             color = glassBg,
             shape = RoundedCornerShape(18.dp),
-            shadowElevation = if (p.isDark) 0.dp else 2.dp,
+            shadowElevation = if (p.isDark) 0.dp else 3.dp,
             modifier = Modifier
-                .weight(1f)
+                .weight(0.94f)
                 .border(1.dp, glassBorder, RoundedCornerShape(18.dp))
                 .clickable {
                     val curIdx = moodCycles.indexOfFirst { it.first == activeStyle }.coerceAtLeast(0)
@@ -851,9 +896,13 @@ fun MeeraCompanionGlassCardsRow(
                     Toast.makeText(ctx, "मीरा का मूड: ${next.second}", Toast.LENGTH_SHORT).show()
                 }
         ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Canvas(Modifier.size(20.dp)) {
-                    val sw = 1.7.dp.toPx()
+            Row(
+                Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Canvas(Modifier.size(22.dp)) {
+                    val sw = 1.6.dp.toPx()
                     val ic = Color(0xFFEC4899)
                     drawCircle(ic, radius = size.minDimension * 0.40f, center = center, style = Stroke(sw))
                     drawCircle(ic, radius = 1.5.dp.toPx(), center = Offset(size.width * 0.37f, size.height * 0.42f))
@@ -864,8 +913,10 @@ fun MeeraCompanionGlassCardsRow(
                     }
                     drawPath(smile, color = ic, style = Stroke(sw, cap = StrokeCap.Round))
                 }
-                Text(moodLabel, color = p.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("मूड", color = p.textSecondary, fontSize = 11.sp, maxLines = 1)
+                Column(Modifier.weight(1f)) {
+                    Text(moodLabel, color = p.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("मूड", color = p.textSecondary, fontSize = 10.5.sp, maxLines = 1)
+                }
             }
         }
     }

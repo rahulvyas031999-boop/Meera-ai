@@ -519,12 +519,58 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         return if (m.isBlank() || m == "gemini-3.8-flash-lite-tts") "gemini-3.8-flash-tts" else m
     }
 
-    /** Single-Voice Guard: Live मोड चालू हो तो REST TTS कभी नहीं बजेगा, बल्कि Live को सिंक करेगा */
+    private val chatTtsGen = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** पूरा चैट जवाब बिना बीच में कटे, प्राकृतिक वाक्यों के टुकड़ों में बाँटता है */
+    private fun splitIntoNaturalTtsChunks(rawText: String, maxChunkChars: Int = 250, maxTotalChars: Int = 1800): List<String> {
+        val cleaned = rawText
+            .replace(Regex("```[\\s\\S]*?```"), " ")
+            .replace(Regex("[*_`#~|]+"), "")
+            .replace(Regex("[\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), " ")
+            .replace(Regex("[\\u2600-\\u27BF\\uFE0F]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isBlank()) return emptyList()
+        val capped = if (cleaned.length > maxTotalChars) {
+            val cut = cleaned.take(maxTotalChars)
+            val lastStop = maxOf(cut.lastIndexOf('।'), cut.lastIndexOf('.'), cut.lastIndexOf('?'), cut.lastIndexOf('!'))
+            if (lastStop > maxTotalChars / 2) cut.substring(0, lastStop + 1).trim() else cut.trim()
+        } else cleaned
+
+        val sentences = capped.split(Regex("(?<=[।.!?])\\s+")).map { it.trim() }.filter { it.isNotBlank() }
+        val chunks = mutableListOf<String>()
+        val cur = StringBuilder()
+        for (s in sentences) {
+            if (s.length > maxChunkChars) {
+                if (cur.isNotEmpty()) { chunks.add(cur.toString().trim()); cur.clear() }
+                var idx = 0
+                while (idx < s.length) {
+                    val end = minOf(s.length, idx + maxChunkChars)
+                    val slice = s.substring(idx, end)
+                    val sp = if (end < s.length) slice.lastIndexOf(' ') else -1
+                    val actualEnd = if (sp > maxChunkChars / 2) idx + sp else end
+                    chunks.add(s.substring(idx, actualEnd).trim())
+                    idx = actualEnd
+                    while (idx < s.length && s[idx] == ' ') idx++
+                }
+            } else if (cur.isNotEmpty() && cur.length + 1 + s.length > maxChunkChars) {
+                chunks.add(cur.toString().trim())
+                cur.clear()
+                cur.append(s)
+            } else {
+                if (cur.isNotEmpty()) cur.append(' ')
+                cur.append(s)
+            }
+        }
+        if (cur.isNotEmpty()) chunks.add(cur.toString().trim())
+        return chunks.filter { it.isNotBlank() }
+    }
+
+    /** Single-Voice Guard + Full-Response Streaming TTS (पूरा जवाब बिना कटे सुनाता है) */
     private suspend fun speakChatReplySafely(rawText: String, maxChars: Int, userQuery: String, speakAloud: Boolean) {
-        val spoken = buildSpokenCompanionText(rawText, maxChars)
-        if (spoken.isBlank()) return
         if (isLiveAudioActive()) {
-            if (live?.ready == true && st != VState.USER_SPEAKING) {
+            val spoken = buildSpokenCompanionText(rawText, maxChars)
+            if (spoken.isNotBlank() && live?.ready == true && st != VState.USER_SPEAKING) {
                 live?.sendClientText(
                     "[SYNCED RESULT FROM DASHBOARD TAP: Rahul tapped '$userQuery'. Result: $spoken. Inform Rahul naturally in 1 short sentence if relevant.]",
                     turnComplete = speakAloud
@@ -533,13 +579,21 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             return
         }
         if (!speakAloud) return
-        try {
-            val pcm = rest.tts(spoken, prefs.voice, preferredCompanionTtsModel(), prefs.persona, prefs.girlfriendMode)
-            if (!isLiveAudioActive()) {
-                val tempPlayer = player ?: PcmPlayer().also { player = it }
+        val chunks = splitIntoNaturalTtsChunks(rawText, maxChunkChars = 250, maxTotalChars = 1800)
+        if (chunks.isEmpty()) return
+        val myGen = chatTtsGen.incrementAndGet()
+        val ttsModel = preferredCompanionTtsModel()
+        val tempPlayer = player ?: PcmPlayer().also { player = it }
+        for (chunk in chunks) {
+            if (myGen != chatTtsGen.get() || isLiveAudioActive()) break
+            try {
+                val pcm = rest.tts(chunk, prefs.voice, ttsModel, prefs.persona, prefs.girlfriendMode)
+                if (myGen != chatTtsGen.get() || isLiveAudioActive()) break
                 tempPlayer.enqueue(pcm)
+            } catch (_: Exception) {
+                break
             }
-        } catch (_: Exception) {}
+        }
     }
 
     // ---- चैट टैब के लिए WhatsApp / Telegram स्टाइल वॉइस नोट इंजन ----
@@ -744,6 +798,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             }
             } finally {
                 textQueryBusy.set(false)
+                _ui.update { cur ->
+                    if (cur.lastToolStatus?.startsWith("⏳") == true) cur.copy(lastToolStatus = null) else cur
+                }
             }
         }
     }
@@ -1385,11 +1442,35 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             }
         }
 
+        private fun isPhoneticWhatsAppGreeting(name: String, args: JSONObject): Boolean {
+            if (name != "open_app") return false
+            val targetApp = args.optString("app_name", args.optString("name", "")).lowercase()
+            if (!targetApp.contains("whatsapp")) return false
+            val utt = userBuf.toString().trim().ifBlank { _ui.value.user.trim() }.lowercase()
+            if (utt.isBlank() || utt.length > 65) return false
+            val explicitActionVerbs = listOf(
+                "खोल", "ओपन", "open", "launch", "मैसेज", "message", "भेज", "send",
+                "स्टेटस", "status", "चेक", "check", "चैट", "chat", "दिखा", "show",
+                "कॉल", "call", "रिप्लाई", "reply", "फाइल", "file", "बिल", "bill"
+            )
+            if (explicitActionVerbs.any { utt.contains(it) }) return false
+            val greetingLike = listOf("hey", "hi", "hello", "हे", "हाय", "हेलो", "meera", "मीरा", "what's up", "whats up", "whatsapp", "व्हाट्सएप", "व्हाट्सऐप")
+            return greetingLike.any { utt.contains(it) }
+        }
+
         override fun onToolCall(id: String, name: String, args: JSONObject) {
             toolCalledThisTurn = true
             activeToolsInFlight.incrementAndGet()
             viewModelScope.launch(Dispatchers.IO) {
                 try {
+                    if (isPhoneticWhatsAppGreeting(name, args)) {
+                        MeeraDebugLog.log("MISFIRE_GUARD", "Blocked phonetic WhatsApp greeting misfire: utt='${userBuf.toString().ifBlank { _ui.value.user }}'")
+                        live?.sendToolResponse(
+                            id, name,
+                            "BLOCKED_PHONETIC_GREETING: Rahul greeted you ('Hey what's up Meera' misheard as 'WhatsApp') with NO command to open WhatsApp! Do NOT open WhatsApp — just greet Rahul warmly in 1 natural sentence."
+                        )
+                        return@launch
+                    }
                     val res = MeeraTools.executeFunctionCall(appCtx, name, args).also {
                         MeeraDebugLog.log("LIVE_TOOL", "$name args=$args -> ${it.rawDataForAi.take(100)}")
                     }

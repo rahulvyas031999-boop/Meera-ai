@@ -970,13 +970,25 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
                     Text(greetingText(), color = p.textSecondary, fontSize = 13.5.sp)
                     Text("Rahul", color = p.textPrimary, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
                 }
-                MeeraOrbAvatarSwitchPill(
-                    visualMode = visualMode,
-                    onSelect = { nextMode ->
-                        visualMode = nextMode
-                        MeeraHomeVisualPrefs.setVisualMode(ctx, nextMode)
-                    }
-                )
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MeeraOrbAvatarSwitchPill(
+                        visualMode = visualMode,
+                        onSelect = { nextMode ->
+                            visualMode = nextMode
+                            MeeraHomeVisualPrefs.setVisualMode(ctx, nextMode)
+                        }
+                    )
+                    MeeraOrbColorDotsRow(
+                        selectedColorId = orbColorId,
+                        onSelectColor = { nextColor ->
+                            orbColorId = nextColor
+                            MeeraHomeVisualPrefs.setColorId(ctx, nextColor)
+                        }
+                    )
+                }
             }
 
             Spacer(Modifier.height(10.dp))
@@ -1032,16 +1044,7 @@ private fun HomeTabContent(ui: UiState, vm: VoiceViewModel, orbStyle: String = "
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
-
-            // 3 Curated Color Presets for Orb & Avatar Aura
-            MeeraOrbColorDotsRow(
-                selectedColorId = orbColorId,
-                onSelectColor = { nextColor ->
-                    orbColorId = nextColor
-                    MeeraHomeVisualPrefs.setColorId(ctx, nextColor)
-                }
-            )
+            Spacer(Modifier.height(4.dp))
 
             if (ui.user.isNotBlank() || ui.ai.isNotBlank()) {
                 Spacer(Modifier.height(12.dp))
