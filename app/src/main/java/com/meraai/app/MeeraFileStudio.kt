@@ -73,13 +73,47 @@ object MeeraFileStudio {
             fileQuery.equals("latest", true) ||
             fileQuery.equals("recent", true) ||
             fileQuery.equals("last", true)
-        val sourceItem = if (fileQuery.isNotBlank() && !fileQuery.equals("none", true)) {
+        val multiCountHint = when {
+            listOf("दोनों", "दो ", "2 ", "both", "two ").any { instLow.contains(it) } -> 2
+            listOf("तीनों", "तीन ", "3 ", "three ").any { instLow.contains(it) } -> 3
+            listOf("चारों", "चार ", "4 ", "four ").any { instLow.contains(it) } -> 4
+            listOf("सभी", "सारी", "all ").any { instLow.contains(it) } -> 6
+            else -> 0
+        }
+        val sourceItems: List<SharedFileItem> = if (fileQuery.isNotBlank() && !fileQuery.equals("none", true)) {
             MeeraFileVault.ensureLoaded(ctx)
-            val latestImg = if (wantsImageSource && isGenericQuery) {
-                MeeraFileVault.filesFlow.value.firstOrNull { it.kind == "IMAGE" }
-            } else null
-            latestImg ?: MeeraFileVault.findFile(ctx, fileQuery)
-        } else null
+            when {
+                fileQuery.contains(",") -> {
+                    fileQuery.split(",").map { it.trim() }.filter { it.isNotBlank() }
+                        .mapNotNull { q -> MeeraFileVault.findFile(ctx, q) }
+                        .distinctBy { it.id }
+                        .take(6)
+                }
+                fileQuery.equals("ACTIVE_BATCH", true) -> {
+                    MeeraFileVault.activeBatchFlow.value.ifEmpty {
+                        listOfNotNull(MeeraFileVault.activeFileFlow.value)
+                    }.take(6)
+                }
+                multiCountHint >= 2 && isGenericQuery -> {
+                    val pool = if (wantsImageSource) {
+                        MeeraFileVault.filesFlow.value.filter { it.kind == "IMAGE" }.ifEmpty { MeeraFileVault.filesFlow.value }
+                    } else {
+                        MeeraFileVault.filesFlow.value
+                    }
+                    pool.take(multiCountHint)
+                }
+                else -> {
+                    val latestImg = if (wantsImageSource && isGenericQuery) {
+                        MeeraFileVault.filesFlow.value.firstOrNull { it.kind == "IMAGE" }
+                    } else null
+                    listOfNotNull(latestImg ?: MeeraFileVault.findFile(ctx, fileQuery))
+                }
+            }
+        } else if (multiCountHint >= 2 && wantsImageSource) {
+            MeeraFileVault.ensureLoaded(ctx)
+            MeeraFileVault.filesFlow.value.filter { it.kind == "IMAGE" }.take(multiCountHint)
+        } else emptyList()
+        val sourceItem = sourceItems.firstOrNull()
         val hasDataEditWords = listOf(
             "add ", "calculate", "total", "update", "fix", "correct", "edit", "weight",
             "serial", "row", "cell", "value", "from ", "should have", "create a new", "header", "border"
@@ -110,7 +144,7 @@ object MeeraFileStudio {
         }
 
         val prefTaskModel = Prefs(ctx).taskModel
-        val initialModelLabel = if (prefTaskModel != "AUTO") prefTaskModel else if (sourceItem?.kind == "IMAGE") "gemini-4-hydrogen" else "gemini-3.8-flash"
+        val initialModelLabel = if (prefTaskModel != "AUTO") prefTaskModel else if (sourceItems.any { it.kind == "IMAGE" }) "gemini-4-hydrogen" else "gemini-3.8-flash"
         val taskId = synchronized(MeeraFileStudio) {
             val runningStudio = MeeraBackgroundMonitor.tasks.value.firstOrNull {
                 it.category == "AI File Studio" &&
@@ -134,7 +168,7 @@ object MeeraFileStudio {
         }
 
         return try {
-            val planResult = requestStructuredFilePlan(ctx, apiKey, fmt, instruction, sourceItem, prefTaskModel, taskId)
+            val planResult = requestStructuredFilePlan(ctx, apiKey, fmt, instruction, sourceItem, prefTaskModel, taskId, sourceItems)
             val aiJson = planResult?.first
                 ?: run {
                     MeeraBackgroundMonitor.completeTask(taskId, false, "AI से स्ट्रक्चर्ड डेटा नहीं मिला")
@@ -743,7 +777,8 @@ object MeeraFileStudio {
         instruction: String,
         sourceItem: SharedFileItem?,
         preferredModel: String = "AUTO",
-        taskId: Long = -1L
+        taskId: Long = -1L,
+        sourceItems: List<SharedFileItem> = listOfNotNull(sourceItem)
     ): Pair<JSONObject, String>? {
         val naturalGuidance = "Use your full natural understanding of the user's document/image and instruction. " +
             "Return clean, logical tabular data: " +
@@ -762,24 +797,31 @@ object MeeraFileStudio {
             "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"title\":\"Clean Report Title\",\"paragraphs\":[\"Summary\"],\"headers\":[\"Col1\",\"Col2\"],\"rows\":[[\"v1\",\"v2\"]],\"sum_cols\":[1],\"decimal_cols\":[1],\"uncertain_rows\":[]}. $naturalGuidance"
         }
 
+        val allSources = sourceItems.ifEmpty { listOfNotNull(sourceItem) }.distinctBy { it.id }.take(6)
         val parts = JSONArray()
-        if (sourceItem != null) {
-            when (sourceItem.kind) {
+        val imgMaxDim = if (allSources.size > 1) 1800 else 2200
+        var totalPdfBytes = 0L
+        allSources.forEachIndexed { idx, sItem ->
+            if (allSources.size > 1) {
+                parts.put(JSONObject().put("text", "SOURCE FILE ${idx + 1} OF ${allSources.size}: '${sItem.name}' (${sItem.kind})"))
+            }
+            when (sItem.kind) {
                 "IMAGE" -> {
-                    MeeraFileVault.compressImageForLiveOrGemini(sourceItem, 2200)?.let { jpg ->
+                    MeeraFileVault.compressImageForLiveOrGemini(sItem, imgMaxDim)?.let { jpg ->
                         parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64(jpg))))
                     }
                 }
                 "PDF" -> {
-                    val f = File(sourceItem.localPath)
-                    if (f.exists() && f.length() <= 14L * 1024L * 1024L) {
+                    val f = File(sItem.localPath)
+                    if (f.exists() && totalPdfBytes + f.length() <= 14L * 1024L * 1024L) {
+                        totalPdfBytes += f.length()
                         parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "application/pdf").put("data", b64(f.readBytes()))))
                     }
                 }
                 else -> {
-                    val txt = MeeraFileVault.extractFullText(sourceItem, 24000)
+                    val txt = MeeraFileVault.extractFullText(sItem, if (allSources.size > 1) 14000 else 24000)
                     if (txt.isNotBlank()) {
-                        parts.put(JSONObject().put("text", "EXISTING SOURCE FILE '${sourceItem.name}' (${sourceItem.kind}):\n$txt"))
+                        parts.put(JSONObject().put("text", "EXISTING SOURCE FILE '${sItem.name}' (${sItem.kind}):\n$txt"))
                     }
                 }
             }
@@ -794,7 +836,10 @@ object MeeraFileStudio {
         val existingLotCtx = if (recentExcelNotes.isNotBlank()) {
             "\n\nEXISTING EXCEL LOT FINGERPRINTS ALREADY IN VAULT:\n$recentExcelNotes"
         } else ""
-        parts.put(JSONObject().put("text", "$schemaPrompt$existingLotCtx\n\nUSER INSTRUCTION:\n$instruction"))
+        val multiFileHint = if (allSources.size > 1) {
+            "\n\nMULTI-FILE INPUT (${allSources.size} files attached: ${allSources.joinToString(", ") { it.name }}): Extract data from ALL ${allSources.size} files completely — NEVER skip any image or page! If they are continuation pages of the same table, merge all rows cleanly in order; if they are separate lots/bills/parties, give each its own tab in `sheets[]`."
+        } else ""
+        parts.put(JSONObject().put("text", "$schemaPrompt$existingLotCtx$multiFileHint\n\nUSER INSTRUCTION:\n$instruction"))
 
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))

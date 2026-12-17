@@ -2345,9 +2345,11 @@ private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
     val p = LocalMeeraColors.current
     val ctx = LocalContext.current
     val activeFile by MeeraFileVault.activeFileFlow.collectAsState()
+    val activeBatch by MeeraFileVault.activeBatchFlow.collectAsState()
     val visible by MeeraFileVault.chipVisibleFlow.collectAsState()
     val item = activeFile ?: return
     if (!visible) return
+    val batchCount = activeBatch.size.coerceAtLeast(1)
 
     val uiBanner by vm.ui.collectAsStateWithLifecycle()
     val bannerBusy = uiBanner.ai == "सोच रही हूँ…" || uiBanner.lastToolStatus?.startsWith("⏳") == true
@@ -2377,11 +2379,18 @@ private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
     }
     val ext = item.name.substringAfterLast('.', "").uppercase()
     val kb = (item.sizeBytes / 1024).coerceAtLeast(1)
-    val subLine = when (item.kind) {
-        "EXCEL" -> "Spreadsheet · ${ext.ifBlank { "XLSX" }} · $kb KB"
-        "PDF" -> "Document · PDF · $kb KB"
-        "IMAGE" -> "Image · ${ext.ifBlank { "JPG" }} · $kb KB"
-        else -> "Document · ${ext.ifBlank { "DOCX" }} · $kb KB"
+    val displayTitle = if (batchCount > 1) "$batchCount फ़ाइलें अटैच · $prettyTitle" else prettyTitle
+    val subLine = if (batchCount > 1) {
+        val totalKb = (activeBatch.sumOf { it.sizeBytes } / 1024).coerceAtLeast(1)
+        val previewNames = activeBatch.joinToString(", ") { it.name.take(16) }
+        "$batchCount Files · $totalKb KB · $previewNames"
+    } else {
+        when (item.kind) {
+            "EXCEL" -> "Spreadsheet · ${ext.ifBlank { "XLSX" }} · $kb KB"
+            "PDF" -> "Document · PDF · $kb KB"
+            "IMAGE" -> "Image · ${ext.ifBlank { "JPG" }} · $kb KB"
+            else -> "Document · ${ext.ifBlank { "DOCX" }} · $kb KB"
+        }
     }
 
     Surface(
@@ -2431,14 +2440,34 @@ private fun ActiveSharedFileBanner(vm: VoiceViewModel) {
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    prettyTitle,
-                    color = p.textPrimary,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        displayTitle,
+                        color = p.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (batchCount > 1) {
+                        Surface(
+                            color = badgeTint.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                "+${batchCount - 1}",
+                                color = badgeTint,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     subLine,
                     color = p.textSecondary,

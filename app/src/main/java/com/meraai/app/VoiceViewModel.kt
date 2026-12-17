@@ -244,9 +244,18 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         val companionAndGraph = MeeraMemoryManager.buildCompanionAndGraphPromptBlock(appCtx, queryHint)
         val syncBlock = buildString {
             append("\n\n[LIVE SYSTEM & RECENT ACTIVITY SYNC — YOU KNOW EVERYTHING THAT HAPPENED EVEN WHEN MIC WAS OFF]:\n")
+            val activeBatch = MeeraFileVault.activeBatchFlow.value
             val activeFile = MeeraFileVault.activeFileFlow.value
-            append("• Active File on Dashboard: ")
-            append(if (activeFile != null && MeeraFileVault.chipVisibleFlow.value) "${activeFile.name} (${activeFile.kind})" else "None")
+            val totalVaultCount = MeeraFileVault.filesFlow.value.size
+            append("• Active Uploaded Files: ")
+            append(
+                when {
+                    activeBatch.size > 1 -> "${activeBatch.size} files (${activeBatch.joinToString(", ") { "${it.name}[${it.kind}]" }})"
+                    activeFile != null -> "${activeFile.name} (${activeFile.kind})"
+                    else -> "None"
+                }
+            )
+            append(" | Total in Side File Vault: $totalVaultCount (always accessible even if screen chip is dismissed)")
             append("\n• Background Tasks: ")
             append(MeeraBackgroundMonitor.getCompactStatusForLive())
             val recentChats = _ui.value.chatMessages.takeLast(4)
@@ -479,17 +488,33 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         viewModelScope.launch(Dispatchers.IO) {
             val saved = uris.mapNotNull { MeeraFileVault.ingestUri(appCtx, it) }
             if (saved.isNotEmpty()) {
+                MeeraFileVault.setActiveBatch(saved)
                 val latest = saved.last()
-                val label = if (saved.size == 1) "📎 ${latest.name} (${latest.kind})" else "📎 ${saved.size} फ़ाइलें (Latest: ${latest.name})"
+                val allNames = saved.joinToString(", ") { it.name }
+                val label = if (saved.size == 1) "📎 ${latest.name} (${latest.kind})" else "📎 ${saved.size} फ़ाइलें ($allNames)"
                 _ui.update { it.copy(lastToolStatus = label) }
-                appendChatLog("user", "📎 फ़ाइल शेयर की गई: ${latest.name} [${latest.kind}]")
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    android.widget.Toast.makeText(appCtx, "✅ Meera को मिली: ${latest.name}", android.widget.Toast.LENGTH_SHORT).show()
+                val chatLogEntry = if (saved.size == 1) {
+                    "📎 फ़ाइल शेयर की गई: ${latest.name} [${latest.kind}]"
+                } else {
+                    "📎 ${saved.size} फ़ाइलें शेयर की गईं: $allNames"
                 }
-                MeeraMemoryManager.recordGraphRelation(appCtx, "PERSON", "Rahul", "SHARED_FILE", "FILE", latest.name)
+                appendChatLog("user", chatLogEntry)
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    val toastMsg = if (saved.size == 1) "✅ Meera को मिली: ${latest.name}" else "✅ Meera को ${saved.size} फ़ाइलें मिलीं!"
+                    android.widget.Toast.makeText(appCtx, toastMsg, android.widget.Toast.LENGTH_SHORT).show()
+                }
+                saved.forEach { f ->
+                    MeeraMemoryManager.recordGraphRelation(appCtx, "PERSON", "Rahul", "SHARED_FILE", "FILE", f.name)
+                }
                 if (active && prefs.mode == Mode.LIVE && live?.ready == true) {
-                    if (latest.kind == "IMAGE") MeeraFileVault.compressImageForLiveOrGemini(latest, 960)?.let { live?.sendVideoFrame(it) }
-                    live?.sendClientText("[SYSTEM NOTICE: Rahul shared file '${latest.name}' (${latest.kind}). Active Shared File in Vault. Preview: ${latest.extractedPreview.take(350)}. Acknowledge warmly in 1–2 short sentences, mention what you noticed in it, and ask what he wants to do with it (or pitch a quick idea) before running any heavy tool.]", turnComplete = true)
+                    saved.filter { it.kind == "IMAGE" }.take(3).forEach { img ->
+                        MeeraFileVault.compressImageForLiveOrGemini(img, 960)?.let { live?.sendVideoFrame(it) }
+                    }
+                    val batchSummary = saved.joinToString("; ") { "'${it.name}' (${it.kind})" }
+                    live?.sendClientText(
+                        "[SYSTEM NOTICE: Rahul shared ${saved.size} file(s) together: $batchSummary. All are saved in Shared File Vault as the active batch. Acknowledge warmly in 1–2 short sentences confirming you received ALL ${saved.size} file(s), and ask what he wants to do with them.]",
+                        turnComplete = true
+                    )
                 }
             }
             if (!extraText.isNullOrBlank()) sendTextQuery(extraText, speakAloud = false)
@@ -800,26 +825,40 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 return@launch
             }
 
-            val attachedFile = if (!toolRes.executed && MeeraFileVault.chipVisibleFlow.value) MeeraFileVault.activeFileFlow.value else null
-            if (attachedFile != null) {
-                val wantsExcelFile = (clean.contains("Excel", ignoreCase = true) || clean.contains("xlsx", ignoreCase = true)) &&
-                    (clean.contains("बना", ignoreCase = true) || clean.contains("शीट", ignoreCase = true) || clean.contains("create", ignoreCase = true) || clean.contains("make", ignoreCase = true))
-                if (wantsExcelFile) {
-                    _ui.update { it.copy(ai = "अरे बस एक मिनट, मैं '${attachedFile.name}' से क्लीन Excel बना रही हूँ…", lastToolStatus = "⏳ Excel बन रही है...") }
-                    val excelRes = MeeraFileStudio.createOrEditFile(appCtx, "EXCEL", clean, attachedFile.name)
-                    val spoken = excelRes.spokenReply.ifBlank { "मैंने '${attachedFile.name}' से क्लीन Excel तैयार कर दी है! खोलूँ या WhatsApp कर दूँ?" }
-                    _ui.update { it.copy(ai = spoken, lastToolStatus = "📊 Excel Ready", latencyMs = System.currentTimeMillis() - startAt) }
+            val targetFiles = if (!toolRes.executed) {
+                MeeraFileVault.resolveTargetFilesForQuery(appCtx, clean, MeeraFileVault.chipVisibleFlow.value)
+            } else emptyList()
+            if (targetFiles.isNotEmpty()) {
+                val cleanLow = clean.lowercase()
+                val hasCreateWord = listOf("बना", "शीट", "create", "make", "convert", "generate", "तैयार").any { cleanLow.contains(it) }
+                val wantsExcelFile = hasCreateWord && listOf("excel", "xlsx", "एक्सेल", "एक्सल", "शीट").any { cleanLow.contains(it) }
+                val wantsPdfFile = hasCreateWord && listOf("pdf", "पीडीएफ").any { cleanLow.contains(it) }
+                val wantsWordFile = hasCreateWord && listOf("word", "docx", "वर्ड").any { cleanLow.contains(it) }
+                val filesLabel = if (targetFiles.size == 1) "'${targetFiles.first().name}'" else "${targetFiles.size} फ़ाइलों"
+                val fileQueryCsv = targetFiles.joinToString(", ") { it.name }
+
+                if (wantsExcelFile || wantsPdfFile || wantsWordFile) {
+                    val outFmt = when {
+                        wantsExcelFile -> "EXCEL"
+                        wantsPdfFile -> "PDF"
+                        else -> "WORD"
+                    }
+                    _ui.update { it.copy(ai = "बस एक मिनट राहुल, मैं $filesLabel से क्लीन $outFmt तैयार कर रही हूँ…", lastToolStatus = "⏳ $outFmt बन रही है...") }
+                    val fileRes = MeeraFileStudio.createOrEditFile(appCtx, outFmt, clean, fileQueryCsv)
+                    val spoken = fileRes.spokenReply.ifBlank { "मैंने $filesLabel से क्लीन $outFmt तैयार कर दी है! खोलूँ या WhatsApp कर दूँ?" }
+                    _ui.update { it.copy(ai = spoken, lastToolStatus = "📊 $outFmt Ready", latencyMs = System.currentTimeMillis() - startAt) }
                     appendChatLog("model", spoken)
-                    speakChatReplySafely(spoken, 260, clean, speakAloud)
+                    speakChatReplySafely(spoken, 360, clean, speakAloud)
                     return@launch
                 }
-                val companionPrompt = clean + "\n\n(निर्देश: तुम राहुल की अपनी मीरा हो — बिल्कुल नेचुरल, गर्मजोशी भरी बोलचाल की हिंदी/हिंग्लिश में जवाब दो, रोबोट या फ़ॉर्मल रिपोर्ट की तरह नहीं। पहले 2-3 सहज वाक्यों में साफ़ बताओ कि फ़ाइल में क्या है, और मुख्य बातें बिना कच्चे मार्कडाउन/सिंबल के आसान भाषा में समझाओ।)"
-                val analysis = MeeraFileVault.analyzeFileWithGemini(appCtx, attachedFile, companionPrompt)
-                _ui.update { it.copy(ai = analysis, lastToolStatus = "📎 ${attachedFile.name}", latencyMs = System.currentTimeMillis() - startAt) }
-                history.add("user" to "[Attached File: ${attachedFile.name}] $clean")
+                val companionPrompt = clean + "\n\n(निर्देश: तुम राहुल की अपनी मीरा हो — बिल्कुल नेचुरल, गर्मजोशी भरी बोलचाल की हिंदी/हिंग्लिश में जवाब दो, रोबोट या फ़ॉर्मल रिपोर्ट की तरह नहीं। सभी अटैच की गई फ़ाइलों को ध्यान से देखकर पहले 2-3 सहज वाक्यों में साफ़ बताओ कि उनमें क्या है, और मुख्य बातें बिना कच्चे मार्कडाउन/सिंबल के आसान भाषा में समझाओ।)"
+                val analysis = MeeraFileVault.analyzeFilesWithGemini(appCtx, targetFiles, companionPrompt)
+                val statusTag = if (targetFiles.size == 1) "📎 ${targetFiles.first().name}" else "📎 ${targetFiles.size} फ़ाइलें"
+                _ui.update { it.copy(ai = analysis, lastToolStatus = statusTag, latencyMs = System.currentTimeMillis() - startAt) }
+                history.add("user" to "[Vault Files (${targetFiles.size}): $fileQueryCsv] $clean")
                 history.add("model" to analysis)
                 appendChatLog("model", analysis)
-                speakChatReplySafely(analysis, 340, clean, speakAloud)
+                speakChatReplySafely(analysis, 380, clean, speakAloud)
                 return@launch
             }
 

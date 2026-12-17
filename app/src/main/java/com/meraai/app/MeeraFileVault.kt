@@ -46,7 +46,15 @@ object MeeraFileVault {
 
     val filesFlow = MutableStateFlow<List<SharedFileItem>>(emptyList())
     val activeFileFlow = MutableStateFlow<SharedFileItem?>(null)
+    val activeBatchFlow = MutableStateFlow<List<SharedFileItem>>(emptyList())
     val chipVisibleFlow = MutableStateFlow(false)
+
+    fun setActiveBatch(items: List<SharedFileItem>) {
+        if (items.isEmpty()) return
+        activeBatchFlow.value = items
+        activeFileFlow.value = items.last()
+        chipVisibleFlow.value = true
+    }
     val vaultScreenOpenFlow = MutableStateFlow(false)
 
     @Volatile private var loaded = false
@@ -311,6 +319,7 @@ object MeeraFileVault {
             }
             filesFlow.value = updated
             activeFileFlow.value = item
+            activeBatchFlow.value = listOf(item)
             chipVisibleFlow.value = true
             persistIndex(app, updated)
             recordFileInLongTermMemory(app, item)
@@ -398,6 +407,7 @@ object MeeraFileVault {
             }
             filesFlow.value = updated
             activeFileFlow.value = item
+            activeBatchFlow.value = listOf(item)
             chipVisibleFlow.value = true
             persistIndex(app, updated)
             recordFileInLongTermMemory(app, item)
@@ -689,18 +699,169 @@ object MeeraFileVault {
         return "फ़ाइल पढ़ने में दिक्कत आई ($lastErr)।"
     }
 
+    fun resolveTargetFilesForQuery(ctx: Context, query: String, chipVisible: Boolean): List<SharedFileItem> {
+        ensureLoaded(ctx)
+        val all = filesFlow.value
+        if (all.isEmpty()) return emptyList()
+        val low = query.lowercase(Locale.ROOT)
+
+        val wantsImage = listOf("इमेज", "फोटो", "फ़ोटो", "तस्वीर", "पिक", "रजिस्टर", "पर्ची", "बिल", "image", "photo", "pic", "picture", "screenshot").any { low.contains(it) }
+        val wantsPdf = listOf("पीडीएफ", "pdf").any { low.contains(it) }
+        val wantsExcelDoc = listOf("एक्सेल", "एक्सल", "शीट", "excel", "xlsx", "sheet").any { low.contains(it) }
+        val wantsFileGeneric = wantsImage || wantsPdf || wantsExcelDoc || listOf(
+            "फ़ाइल", "फाइल", "फाइलें", "फ़ाइलें", "डॉक्यूमेंट", "ड्रॉअर", "वॉल्ट", "अपलोड", "शेयर की", "अटैच",
+            "file", "files", "document", "vault", "drawer", "upload", "attached", "shared"
+        ).any { low.contains(it) }
+
+        val requestedCount = when {
+            listOf("दोनों", "दो ", "2 ", "both", "two ").any { low.contains(it) } -> 2
+            listOf("तीनों", "तीन ", "3 ", "three ").any { low.contains(it) } -> 3
+            listOf("चारों", "चार ", "4 ", "four ").any { low.contains(it) } -> 4
+            listOf("पाँच", "पांच", "5 ", "five ").any { low.contains(it) } -> 5
+            listOf("सभी", "सारी", "सब ", "all ").any { low.contains(it) } && wantsFileGeneric -> 6
+            else -> 0
+        }
+
+        // 1. Direct filename mention in Vault always wins (works even when screen chip is dismissed!)
+        val namedMatches = all.filter { item ->
+            val base = item.name.substringBeforeLast('.').lowercase(Locale.ROOT)
+            low.contains(item.name.lowercase(Locale.ROOT)) || (base.length >= 5 && low.contains(base))
+        }
+        if (namedMatches.isNotEmpty()) return namedMatches.take(6)
+
+        val batch = activeBatchFlow.value.filter { b -> all.any { it.id == b.id } }
+
+        // 2. If screen chip is visible, use the full active batch (or expand to requestedCount if user asked for more)
+        if (chipVisible) {
+            if (requestedCount > batch.size) {
+                val pool = when {
+                    wantsImage -> all.filter { it.kind == "IMAGE" }.ifEmpty { all }
+                    wantsPdf -> all.filter { it.kind == "PDF" }.ifEmpty { all }
+                    else -> all
+                }
+                return pool.take(requestedCount)
+            }
+            return batch.ifEmpty { listOfNotNull(activeFileFlow.value ?: all.firstOrNull()) }
+        }
+
+        // 3. Chip is dismissed: STILL resolve from Vault whenever user mentions files/images/Excel-from-upload!
+        val explicitVaultRecall = wantsFileGeneric && (
+            requestedCount > 0 ||
+                listOf(
+                    "अभी", "पिछल", "जो ", "उस ", "उन ", "इन ", "मेरी", "मेरे", "बना", "पढ़", "देख", "चेक", "बता", "निकाल", "मिलाकर",
+                    "recent", "latest", "last", "uploaded", "shared", "vault", "drawer", "create", "make", "read", "analyze", "combine"
+                ).any { low.contains(it) }
+            )
+        if (!explicitVaultRecall) return emptyList()
+
+        if (requestedCount > 0) {
+            if (batch.size >= requestedCount && (!wantsImage || batch.all { it.kind == "IMAGE" })) {
+                return batch.take(requestedCount)
+            }
+            val pool = when {
+                wantsImage -> all.filter { it.kind == "IMAGE" }.ifEmpty { all }
+                wantsPdf -> all.filter { it.kind == "PDF" }.ifEmpty { all }
+                else -> all
+            }
+            return pool.take(requestedCount)
+        }
+
+        if (batch.isNotEmpty() && (!wantsImage || batch.any { it.kind == "IMAGE" })) {
+            return if (wantsImage) batch.filter { it.kind == "IMAGE" }.ifEmpty { batch } else batch
+        }
+        val fallbackPool = when {
+            wantsImage -> all.filter { it.kind == "IMAGE" }.ifEmpty { all }
+            wantsPdf -> all.filter { it.kind == "PDF" }.ifEmpty { all }
+            else -> all
+        }
+        return fallbackPool.take(1)
+    }
+
+    fun analyzeFilesWithGemini(ctx: Context, items: List<SharedFileItem>, question: String): String {
+        val unique = items.distinctBy { it.id }.take(6)
+        if (unique.isEmpty()) return "कोई फ़ाइल नहीं मिली।"
+        if (unique.size == 1) return analyzeFileWithGemini(ctx, unique.first(), question)
+
+        val apiKey = Prefs(ctx).getTaskApiKey()
+        if (apiKey.isBlank()) return "पहले Gemini API Key डालें ताकि मैं इन फ़ाइलों को पढ़ सकूँ।"
+        val prompt = question.trim().ifBlank { "इन सभी फ़ाइलों को ध्यान से पढ़ो और मुख्य जानकारी आसान बोलचाल की Hinglish में समझाओ।" }
+        val parts = JSONArray()
+        var attachedCount = 0
+        var totalPdfBytes = 0L
+
+        unique.forEachIndexed { idx, item ->
+            when (item.kind) {
+                "IMAGE" -> {
+                    val jpg = compressImageForLiveOrGemini(item, 1600)
+                    if (jpg != null) {
+                        parts.put(JSONObject().put("text", "=== FILE ${idx + 1} OF ${unique.size}: '${item.name}' (IMAGE) ==="))
+                        parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64(jpg))))
+                        attachedCount++
+                    }
+                }
+                "PDF" -> {
+                    val f = File(item.localPath)
+                    if (f.exists() && totalPdfBytes + f.length() <= 14L * 1024L * 1024L) {
+                        totalPdfBytes += f.length()
+                        parts.put(JSONObject().put("text", "=== FILE ${idx + 1} OF ${unique.size}: '${item.name}' (PDF) ==="))
+                        parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "application/pdf").put("data", b64(f.readBytes()))))
+                        attachedCount++
+                    }
+                }
+                else -> {
+                    val content = extractFullText(item, 14000)
+                    if (content.isNotBlank()) {
+                        parts.put(JSONObject().put("text", "=== FILE ${idx + 1} OF ${unique.size}: '${item.name}' (${item.kind}) ===\n$content"))
+                        attachedCount++
+                    }
+                }
+            }
+        }
+        if (attachedCount == 0) return "इन फ़ाइलों को पढ़ा नहीं जा सका।"
+
+        val namesSummary = unique.joinToString(", ") { it.name }
+        parts.put(JSONObject().put("text", "User shared $attachedCount files together ($namesSummary). Examine ALL $attachedCount files carefully (never ignore any image/file!) and answer naturally in warm Hinglish:\n$prompt"))
+
+        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
+        var lastErr = ""
+        for (model in listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-flash-lite-latest")) {
+            try {
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    .header("x-goog-api-key", apiKey)
+                    .post(body.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val j = JSONObject(resp.body!!.string())
+                        val outParts = j.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                        val sb = StringBuilder()
+                        if (outParts != null) for (i in 0 until outParts.length()) sb.append(outParts.optJSONObject(i)?.optString("text", "") ?: "")
+                        if (sb.toString().trim().isNotBlank()) return sb.toString().trim()
+                    } else lastErr = "HTTP ${resp.code}"
+                }
+            } catch (e: Exception) { lastErr = e.message ?: "error" }
+        }
+        return "फ़ाइलें पढ़ने में दिक्कत आई ($lastErr)।"
+    }
+
     fun getVaultSummaryForPrompt(ctx: Context): String {
         ensureLoaded(ctx)
         val list = filesFlow.value
         if (list.isEmpty()) return ""
         val active = activeFileFlow.value ?: list.first()
-        val sb = StringBuilder("\n[SHARED FILE VAULT — FILES USER SHARED WITH YOU]:\n")
-        val actFp = if (active.kind == "EXCEL" && active.extractedPreview.isNotBlank()) " -> ${active.extractedPreview.take(160)}" else ""
-        sb.append("- ACTIVE FILE: '${active.name}' [${active.kind}] (${active.timeLabel})$actFp\n")
+        val batch = activeBatchFlow.value.filter { b -> list.any { it.id == b.id } }
+        val sb = StringBuilder("\n[SHARED FILE VAULT — ALWAYS ACCESSIBLE EVEN IF SCREEN CHIP IS DISMISSED (${list.size} files total)]:\n")
+        if (batch.size > 1) {
+            sb.append("- ACTIVE UPLOAD BATCH (${batch.size} files): ${batch.joinToString(", ") { "'${it.name}' [${it.kind}]" }}\n")
+        } else {
+            val actFp = if (active.kind == "EXCEL" && active.extractedPreview.isNotBlank()) " -> ${active.extractedPreview.take(160)}" else ""
+            sb.append("- LATEST ACTIVE FILE: '${active.name}' [${active.kind}] (${active.timeLabel})$actFp\n")
+        }
         if (list.size > 1) {
-            sb.append("- RECENT FILES:\n")
-            list.drop(1).take(5).forEach { f ->
-                val fp = if (f.kind == "EXCEL" && f.extractedPreview.isNotBlank()) " -> ${f.extractedPreview.take(160)}" else ""
+            sb.append("- ALL RECENT VAULT FILES:\n")
+            list.take(8).forEach { f ->
+                val fp = if (f.kind == "EXCEL" && f.extractedPreview.isNotBlank()) " -> ${f.extractedPreview.take(140)}" else ""
                 sb.append("  * '${f.name}' [${f.kind}] (${f.timeLabel})$fp\n")
             }
         }
