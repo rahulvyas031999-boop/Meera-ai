@@ -62,9 +62,33 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
     private val sttPrompt = "Transcribe ONLY clear near-field human speech spoken directly to the assistant (Hindi in Devanagari, Hinglish, or English). " +
         "IMPORTANT: If the audio is a cough, throat clearing, sneeze, laugh, background TV/mobile sound, or indistinct noise, set hasSpeech to false and transcript to an empty string."
 
+    private val restModelCooldown = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private fun orderByCooldown(models: List<String>): List<String> {
+        val now = System.currentTimeMillis()
+        val ready = models.filter { (restModelCooldown[it] ?: 0L) <= now }
+        val cooling = models.filter { (restModelCooldown[it] ?: 0L) > now }
+        return ready + cooling
+    }
+
+    private fun markCooldownIfTransient(model: String, e: Exception): Boolean {
+        val msg = e.message.orEmpty()
+        return when {
+            msg.contains("429") || msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) -> {
+                restModelCooldown[model] = System.currentTimeMillis() + 60_000L
+                true
+            }
+            msg.contains("503") || msg.contains("UNAVAILABLE", ignoreCase = true) || msg.contains("overloaded", ignoreCase = true) -> {
+                restModelCooldown[model] = System.currentTimeMillis() + 35_000L
+                true
+            }
+            else -> false
+        }
+    }
+
     suspend fun transcribe(wav: ByteArray, preferredStt: String = Cfg.STT_MODELS.first()): String = withContext(Dispatchers.IO) {
         var last: Exception? = null
-        val sttList = (listOf(preferredStt) + Cfg.STT_MODELS).distinct()
+        val sttList = orderByCooldown((listOf(preferredStt) + Cfg.STT_MODELS).distinct())
         for ((idx, m) in sttList.withIndex()) {
             try {
                 val structured = m != "gemini-3.5-transcribe"
@@ -94,14 +118,20 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
                             )
                     )
                 }
-                val resp = http.newCall(request(m, "generateContent", body)).await().okOrThrow()
-                val raw = resp.use { textOf(JSONObject(it.body!!.string())) }
+                val raw = kotlinx.coroutines.withTimeout(11_000L) {
+                    val resp = http.newCall(request(m, "generateContent", body)).await().okOrThrow()
+                    resp.use { textOf(JSONObject(it.body!!.string())) }
+                }
                 val text = if (structured) parseStt(raw) else raw.trim()
                 if (text.isNotBlank()) return@withContext text
                 if (idx == 0) return@withContext ""
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                restModelCooldown[m] = System.currentTimeMillis() + 30_000L
+                last = IOException("STT timeout ($m)")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                markCooldownIfTransient(m, e)
                 last = e
             }
         }
@@ -135,7 +165,7 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
         var last: Exception? = null
         val isDeep = preferredModel == "gemini-3.8-flash-thinking"
         val firstModel = if (isDeep) "gemini-3.8-flash" else preferredModel
-        val modelList = (listOf(firstModel) + Cfg.CHAT_MODELS).distinct()
+        val modelList = orderByCooldown((listOf(firstModel) + Cfg.CHAT_MODELS).distinct())
 
         for (m in modelList) {
             val levels = when {
@@ -187,6 +217,7 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
                 } catch (e: Exception) {
                     if (emitted) throw e
                     last = e
+                    if (markCooldownIfTransient(m, e)) break
                 } finally {
                     handle.dispose()
                 }
@@ -439,6 +470,10 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
                     val errMsg = e.message.orEmpty()
                     if (errMsg.contains("429") || errMsg.contains("RESOURCE_EXHAUSTED", ignoreCase = true)) {
                         ttsRateLimitCooldown[ttsModel] = System.currentTimeMillis() + 65_000L
+                        break
+                    }
+                    if (errMsg.contains("503") || errMsg.contains("UNAVAILABLE", ignoreCase = true) || errMsg.contains("overloaded", ignoreCase = true)) {
+                        ttsRateLimitCooldown[ttsModel] = System.currentTimeMillis() + 35_000L
                         break
                     }
                 }

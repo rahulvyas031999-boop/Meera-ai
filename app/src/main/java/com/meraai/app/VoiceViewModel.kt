@@ -474,8 +474,15 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
 
     private fun autoLearnFromUser(text: String) {
         if (text.length < 6) return
+        val low = text.lowercase()
+        val explicitPersonalMemoryCue = listOf(
+            "याद रख", "याद रखना", "मेमोरी में सेव", "सेव कर लो", "मेरा नाम", "मेरा नंबर", "मेरा मोबाइल",
+            "मेरा बर्थडे", "मेरा जन्मदिन", "मेरी पसंद", "मुझे पसंद", "मैं रहता", "मेरा शहर", "मेरा ऑफिस",
+            "remember that", "remember my", "save memory", "save to memory", "my name is", "my number is", "my birthday"
+        ).any { low.contains(it) }
         viewModelScope.launch(Dispatchers.IO) {
             MeeraMemoryManager.autoLearnGraphFromText(appCtx, text)
+            if (!explicitPersonalMemoryCue) return@launch
             val fact = rest.extractMemoryFact(text, prefs.getMemories())
             if (!fact.isNullOrBlank()) {
                 prefs.addMemory(fact)
