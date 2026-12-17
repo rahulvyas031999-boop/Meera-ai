@@ -223,7 +223,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 _ui.update { it.copy(chatMessages = savedChats) }
                 synchronized(history) {
                     if (history.isEmpty()) {
-                        savedChats.takeLast(10).forEach { m ->
+                        savedChats.takeLast(20).forEach { m ->
                             history.add(m.role to m.text)
                         }
                     }
@@ -258,12 +258,14 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             append(" | Total in Side File Vault: $totalVaultCount (always accessible even if screen chip is dismissed)")
             append("\n• Background Tasks: ")
             append(MeeraBackgroundMonitor.getCompactStatusForLive())
-            val recentChats = _ui.value.chatMessages.takeLast(4)
+            val recentWindow = if (isTextChat) 4 else 12
+            val recentCharCap = if (isTextChat) 160 else 360
+            val recentChats = _ui.value.chatMessages.takeLast(recentWindow)
             if (recentChats.isNotEmpty()) {
-                append("\n• Recent Chat / Offline Actions:\n")
+                append("\n• Unified Recent Chat & Live Thread (Latest $recentWindow turns — continue naturally from this exact context):\n")
                 recentChats.forEach { m ->
                     val who = if (m.role == "user") "Rahul" else "Meera"
-                    append("  - [$who ${m.time}]: ${m.text.replace('\n', ' ').take(140)}\n")
+                    append("  - [$who ${m.time}]: ${m.text.replace('\n', ' ').take(recentCharCap)}\n")
                 }
             }
         }
@@ -272,7 +274,8 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         } else ""
         val interruptedSnap = if (isTextChat) interruptedContextNote?.also { interruptedContextNote = null } else null
         val interruptedBlock = if (!interruptedSnap.isNullOrBlank()) "\n\n[INTERRUPTED SPEECH CONTEXT]: $interruptedSnap" else ""
-        return basePrompt + companionAndGraph + syncBlock + chatModeNote + interruptedBlock
+        val workingBriefBlock = MeeraWorkingContext.buildPromptBlock(appCtx)
+        return basePrompt + companionAndGraph + workingBriefBlock + syncBlock + chatModeNote + interruptedBlock
     }
 
     private val sleepRequested = AtomicBoolean(false)
@@ -418,6 +421,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         }
         viewModelScope.launch(Dispatchers.IO) {
             MeeraMemoryManager.saveChatMessage(appCtx, role, clean, tLabel)
+            MeeraWorkingContext.onNewTurnLogged(appCtx, _ui.value.chatMessages)
         }
     }
 
@@ -873,11 +877,15 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 "$clean\n\n[TOOL OUTPUT]:\n${toolRes.rawDataForAi}"
             } else clean
 
-            history.add("user" to effectivePrompt)
+            synchronized(history) {
+                history.add("user" to effectivePrompt)
+                while (history.size > 40) history.removeAt(0)
+            }
             val sysPrompt = buildFullSystemPrompt(clean, isTextChat = true)
+            val chatHistorySnap = synchronized(history) { history.takeLast(20).toList() }
             val full = StringBuilder()
             try {
-                rest.streamChat(history.takeLast(12), sysPrompt, prefs.chatModel) { s ->
+                rest.streamChat(chatHistorySnap, sysPrompt, prefs.chatModel) { s ->
                     full.append(s).append(' ')
                     _ui.update {
                         it.copy(
@@ -888,7 +896,10 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 }
                 val reply = full.toString().trim()
                 if (reply.isNotBlank()) {
-                    history.add("model" to reply)
+                    synchronized(history) {
+                        history.add("model" to reply)
+                        while (history.size > 40) history.removeAt(0)
+                    }
                     appendChatLog("model", reply)
                     speakChatReplySafely(reply, 340, clean, speakAloud)
                 }
@@ -1628,10 +1639,18 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             val finishedUserText = userBuf.toString().trim()
             val finishedAiText = aiBuf.toString().trim()
             if (finishedUserText.isNotBlank()) {
+                synchronized(history) {
+                    history.add("user" to finishedUserText)
+                    while (history.size > 40) history.removeAt(0)
+                }
                 appendChatLog("user", finishedUserText)
                 autoLearnFromUser(finishedUserText)
             }
             if (finishedAiText.isNotBlank()) {
+                synchronized(history) {
+                    history.add("model" to finishedAiText)
+                    while (history.size > 40) history.removeAt(0)
+                }
                 appendChatLog("model", finishedAiText)
                 val nowDoneTurn = System.currentTimeMillis()
                 lastAiSpokeAt = nowDoneTurn

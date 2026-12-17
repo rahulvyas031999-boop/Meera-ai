@@ -1,4 +1,12 @@
 package com.meraai.app
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.Switch
+import androidx.compose.material3.OutlinedTextField
 
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -66,7 +74,11 @@ private fun shortModelBadge(modelId: String): String {
 @Composable
 fun MeeraChatModelBar(ui: UiState, vm: VoiceViewModel) {
     val p = LocalMeeraColors.current
+    val ctx = LocalContext.current
     var pickerTab by remember { mutableStateOf<String?>(null) }
+    var showContextDialog by remember { mutableStateOf(false) }
+    val activeBrief by MeeraWorkingContext.briefFlow.collectAsState()
+    LaunchedEffect(Unit) { MeeraWorkingContext.ensureLoaded(ctx) }
 
     val pillBg = if (p.isDark) Color(0xFF162036) else Color(0xFFF3F6FB)
     val pillBorder = if (p.isDark) Color(0xFF283759) else Color(0xFFDCE5F2)
@@ -106,6 +118,15 @@ fun MeeraChatModelBar(ui: UiState, vm: VoiceViewModel) {
             textColor = p.textPrimary,
             onClick = { pickerTab = "STT" }
         )
+        ModelBarPill(
+            prefix = "📋",
+            label = if (activeBrief.isNotBlank()) "संदर्भ • ON" else "संदर्भ",
+            accent = if (activeBrief.isNotBlank()) Color(0xFF10B981) else Color(0xFF8B5CF6),
+            bg = pillBg,
+            border = pillBorder,
+            textColor = p.textPrimary,
+            onClick = { showContextDialog = true }
+        )
     }
 
     pickerTab?.let { activeTab ->
@@ -115,6 +136,180 @@ fun MeeraChatModelBar(ui: UiState, vm: VoiceViewModel) {
             vm = vm,
             onDismiss = { pickerTab = null }
         )
+    }
+
+    if (showContextDialog) {
+        MeeraChatContextDialog(
+            ui = ui,
+            onDismiss = { showContextDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun MeeraChatContextDialog(
+    ui: UiState,
+    onDismiss: () -> Unit
+) {
+    val p = LocalMeeraColors.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val savedBrief by MeeraWorkingContext.briefFlow.collectAsState()
+    val updatedAt by MeeraWorkingContext.updatedLabelFlow.collectAsState()
+    val autoSync by MeeraWorkingContext.autoSyncFlow.collectAsState()
+    val refreshing by MeeraWorkingContext.refreshingFlow.collectAsState()
+    var draft by remember(savedBrief) { mutableStateOf(savedBrief) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = p.card,
+            shape = RoundedCornerShape(24.dp),
+            shadowElevation = 12.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .border(1.dp, p.cardBorder, RoundedCornerShape(24.dp))
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "📋 Chat + Live साझा संदर्भ",
+                            color = p.textPrimary,
+                            fontSize = 16.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            if (updatedAt.isNotBlank()) "अपडेट: $updatedAt • Yaadein टैब से पूरी तरह अलग"
+                            else "चैट व लाइव का साझा प्रोजेक्ट संदर्भ (Yaadein से अलग)",
+                            color = p.textSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(p.textSecondary.copy(alpha = 0.12f))
+                            .clickable(onClick = onDismiss),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "बंद करें", tint = p.textPrimary, modifier = Modifier.size(18.dp))
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (p.isDark) Color(0xFF141E33) else Color(0xFFF3F6FB))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("ऑटो संदर्भ सिंक", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("हर 10 मैसेज पर बैकग्राउंड में प्रोजेक्ट ब्रीफ़ अपडेट", color = p.textSecondary, fontSize = 10.5.sp)
+                    }
+                    Switch(
+                        checked = autoSync,
+                        onCheckedChange = { MeeraWorkingContext.setAutoSync(ctx, it) }
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    placeholder = {
+                        Text(
+                            "अभी कोई संदर्भ ब्रीफ़ सेव नहीं है। 'रिफ्रेश' दबाएँ या यहाँ अपने प्रोजेक्ट/टॉपिक की मुख्य बातें लिखकर सेव करें…",
+                            fontSize = 12.sp
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 140.dp, max = 230.dp),
+                    textStyle = androidx.compose.ui.text.TextStyle(color = p.textPrimary, fontSize = 12.5.sp)
+                )
+
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        color = p.accentPrimary.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(enabled = !refreshing) {
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        MeeraWorkingContext.refreshNowSync(ctx, ui.chatMessages)
+                                    }
+                                    Toast.makeText(
+                                        ctx,
+                                        if (ok) "✅ ताज़ा संदर्भ तैयार हो गया!" else "पर्याप्त चैट नहीं मिली या नेटवर्क व्यस्त है",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                    ) {
+                        Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                if (refreshing) "⏳ रिफ्रेश…" else "🔄 रिफ्रेश",
+                                color = p.accentPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = Color(0xFF10B981).copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                MeeraWorkingContext.saveManualBrief(ctx, draft)
+                                Toast.makeText(ctx, "💾 संदर्भ सेव हो गया", Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }
+                    ) {
+                        Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Text("💾 सेव करें", color = Color(0xFF10B981), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Surface(
+                        color = Color(0xFFEF4444).copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .clickable {
+                                MeeraWorkingContext.clearBrief(ctx)
+                                draft = ""
+                                Toast.makeText(ctx, "🗑️ संदर्भ क्लियर हुआ (Yaadein सुरक्षित)", Toast.LENGTH_SHORT).show()
+                            }
+                    ) {
+                        Box(Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                            Text("🗑️ क्लियर", color = Color(0xFFEF4444), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
