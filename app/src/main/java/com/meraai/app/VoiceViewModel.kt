@@ -261,7 +261,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         val chatModeNote = if (isTextChat) {
             "\n\n[CHAT / VOICE-NOTE TEXT MODE]: Rahul is reading this in the clean Chat Tab (and also hears it via HD TTS). Write naturally with clean paragraph breaks; light emojis are okay, avoid cluttered raw markdown tables/code fences unless Rahul specifically asks for code."
         } else ""
-        return basePrompt + companionAndGraph + syncBlock + chatModeNote
+        val interruptedSnap = if (isTextChat) interruptedContextNote?.also { interruptedContextNote = null } else null
+        val interruptedBlock = if (!interruptedSnap.isNullOrBlank()) "\n\n[INTERRUPTED SPEECH CONTEXT]: $interruptedSnap" else ""
+        return basePrompt + companionAndGraph + syncBlock + chatModeNote + interruptedBlock
     }
 
     private val sleepRequested = AtomicBoolean(false)
@@ -520,6 +522,32 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     }
 
     private val chatTtsGen = java.util.concurrent.atomic.AtomicInteger(0)
+    val chatSpeaking = MutableStateFlow(false)
+    private var chatTtsJob: kotlinx.coroutines.Job? = null
+    @Volatile private var interruptedContextNote: String? = null
+    @Volatile private var activeChatTtsFullText: String = ""
+    @Volatile private var activeChatTtsSpokenSoFar: String = ""
+
+    /** चैट में चलती हुई TTS आवाज़ को तुरंत रोकता है और अधूरे संदर्भ को अगले टर्न के लिए याद रखता है */
+    fun stopChatTts(markInterrupted: Boolean = true) {
+        val wasSpeaking = chatSpeaking.value || (!isLiveAudioActive() && player?.busy == true)
+        chatTtsGen.incrementAndGet()
+        chatTtsJob?.cancel()
+        chatTtsJob = null
+        if (!isLiveAudioActive()) {
+            player?.flush()
+        }
+        chatSpeaking.value = false
+        if (markInterrupted && wasSpeaking && activeChatTtsFullText.isNotBlank()) {
+            val spokenSnap = activeChatTtsSpokenSoFar.take(200).trim()
+            val fullSnap = activeChatTtsFullText.take(400).trim()
+            interruptedContextNote = "Rahul stopped/interrupted your previous spoken chat reply midway. " +
+                "Spoken so far: \"$spokenSnap\". Full text shown in chat: \"$fullSnap\". " +
+                "If Rahul asks to continue or finish, resume smoothly from where you stopped; if he asks something new, answer the new topic directly without over-apologizing."
+        }
+        activeChatTtsFullText = ""
+        activeChatTtsSpokenSoFar = ""
+    }
 
     /** पूरा चैट जवाब बिना बीच में कटे, प्राकृतिक वाक्यों के टुकड़ों में बाँटता है */
     private fun splitIntoNaturalTtsChunks(rawText: String, maxChunkChars: Int = 250, maxTotalChars: Int = 1800): List<String> {
@@ -566,7 +594,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         return chunks.filter { it.isNotBlank() }
     }
 
-    /** Single-Voice Guard + Full-Response Streaming TTS (पूरा जवाब बिना कटे सुनाता है) */
+    /** Single-Voice Guard + Non-Blocking Interruptible Streaming TTS (380-char chunks -> कम 429, तुरंत Stop!) */
     private suspend fun speakChatReplySafely(rawText: String, maxChars: Int, userQuery: String, speakAloud: Boolean) {
         if (isLiveAudioActive()) {
             val spoken = buildSpokenCompanionText(rawText, maxChars)
@@ -579,19 +607,46 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             return
         }
         if (!speakAloud) return
-        val chunks = splitIntoNaturalTtsChunks(rawText, maxChunkChars = 250, maxTotalChars = 1800)
+        val chunks = splitIntoNaturalTtsChunks(rawText, maxChunkChars = 380, maxTotalChars = 1800)
         if (chunks.isEmpty()) return
+
+        chatTtsJob?.cancel()
         val myGen = chatTtsGen.incrementAndGet()
         val ttsModel = preferredCompanionTtsModel()
         val tempPlayer = player ?: PcmPlayer().also { player = it }
-        for (chunk in chunks) {
-            if (myGen != chatTtsGen.get() || isLiveAudioActive()) break
+        activeChatTtsFullText = rawText
+        activeChatTtsSpokenSoFar = ""
+        chatSpeaking.value = true
+
+        chatTtsJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val pcm = rest.tts(chunk, prefs.voice, ttsModel, prefs.persona, prefs.girlfriendMode)
-                if (myGen != chatTtsGen.get() || isLiveAudioActive()) break
-                tempPlayer.enqueue(pcm)
-            } catch (_: Exception) {
-                break
+                val spokenBuf = StringBuilder()
+                for (chunk in chunks) {
+                    if (myGen != chatTtsGen.get() || isLiveAudioActive()) break
+                    val pcm = try {
+                        rest.tts(chunk, prefs.voice, ttsModel, prefs.persona, prefs.girlfriendMode)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        break
+                    }
+                    if (myGen != chatTtsGen.get() || isLiveAudioActive()) break
+                    tempPlayer.enqueue(pcm)
+                    if (spokenBuf.isNotEmpty()) spokenBuf.append(' ')
+                    spokenBuf.append(chunk)
+                    activeChatTtsSpokenSoFar = spokenBuf.toString()
+                }
+                var waited = 0L
+                while (myGen == chatTtsGen.get() && !isLiveAudioActive() && tempPlayer.busy && waited < 60_000L) {
+                    kotlinx.coroutines.delay(250L)
+                    waited += 250L
+                }
+            } finally {
+                if (myGen == chatTtsGen.get()) {
+                    chatSpeaking.value = false
+                    activeChatTtsFullText = ""
+                    activeChatTtsSpokenSoFar = ""
+                }
             }
         }
     }
@@ -618,7 +673,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             return false
         }
         if (voiceNoteRecording.value) return true
-        if (!isLiveAudioActive()) player?.flush()
+        if (!isLiveAudioActive()) stopChatTts(markInterrupted = true)
         return try {
             val rec = VoiceNoteRecorder { lvl -> voiceNoteLevel.value = lvl }
             rec.start()
@@ -713,6 +768,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         lastTextQueryStr = clean
         lastTextQueryAt = nowMs
         if (!isLiveAudioActive()) {
+            stopChatTts(markInterrupted = true)
             PcmPlayer.preferMediaSpeaker = true
             try {
                 val am = appCtx.getSystemService(android.content.Context.AUDIO_SERVICE) as? android.media.AudioManager
@@ -720,7 +776,6 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     am.mode = android.media.AudioManager.MODE_NORMAL
                 }
             } catch (_: Exception) {}
-            player?.flush()
         }
         val shownUserText = if (userDisplayPrefix.isNotBlank()) "$userDisplayPrefix$clean" else clean
         textQueryJob = viewModelScope.launch(Dispatchers.IO) {
@@ -759,7 +814,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     speakChatReplySafely(spoken, 260, clean, speakAloud)
                     return@launch
                 }
-                val companionPrompt = clean + "\n\n(निर्देश: राहुल से एक केयरिंग, नेचुरल हिंदी/हिंग्लिश कंपेनियन की तरह बात करो। शुरुआत में 2-3 आसान वाक्यों में बताओ कि फ़ाइल में क्या है, और नीचे मुख्य पॉइंट्स साफ़ लिखो।)"
+                val companionPrompt = clean + "\n\n(निर्देश: तुम राहुल की अपनी मीरा हो — बिल्कुल नेचुरल, गर्मजोशी भरी बोलचाल की हिंदी/हिंग्लिश में जवाब दो, रोबोट या फ़ॉर्मल रिपोर्ट की तरह नहीं। पहले 2-3 सहज वाक्यों में साफ़ बताओ कि फ़ाइल में क्या है, और मुख्य बातें बिना कच्चे मार्कडाउन/सिंबल के आसान भाषा में समझाओ।)"
                 val analysis = MeeraFileVault.analyzeFileWithGemini(appCtx, attachedFile, companionPrompt)
                 _ui.update { it.copy(ai = analysis, lastToolStatus = "📎 ${attachedFile.name}", latencyMs = System.currentTimeMillis() - startAt) }
                 history.add("user" to "[Attached File: ${attachedFile.name}] $clean")

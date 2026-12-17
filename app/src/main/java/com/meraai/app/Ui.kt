@@ -1798,9 +1798,48 @@ private fun ChatTabContent(ui: UiState, vm: VoiceViewModel) {
         val vnSec by vm.voiceNoteSec.collectAsState()
         val vnLevel by vm.voiceNoteLevel.collectAsState()
         val vnProcessing by vm.voiceNoteProcessing.collectAsState()
+        val isChatSpeaking by vm.chatSpeaking.collectAsState()
         var chatSpeakAloud by remember { mutableStateOf(true) }
 
         Spacer(Modifier.height(6.dp))
+        if (isChatSpeaking && !vnRecording) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Surface(
+                    color = if (p.isDark) Color(0xFF3A1A22) else Color(0xFFFEE2E2),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                        .clickable {
+                            vm.stopChatTts(markInterrupted = true)
+                            Toast.makeText(ctx, "⏹ आवाज़ रोक दी गई", Toast.LENGTH_SHORT).show()
+                        }
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Stop,
+                            contentDescription = "बोलना रोकें",
+                            tint = Color(0xFFEF4444),
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            "मीरा बोल रही है · रोकें",
+                            color = if (p.isDark) Color(0xFFFCA5A5) else Color(0xFFB91C1C),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
         ActiveSharedFileBanner(vm)
         Surface(
             color = p.card,
@@ -1937,9 +1976,10 @@ private fun ChatTabContent(ui: UiState, vm: VoiceViewModel) {
                             .clip(CircleShape)
                             .clickable {
                                 chatSpeakAloud = !chatSpeakAloud
+                                if (!chatSpeakAloud) vm.stopChatTts(markInterrupted = true)
                                 Toast.makeText(
                                     ctx,
-                                    if (chatSpeakAloud) "🔊 चैट वॉइस जवाब चालू (फुल वॉल्यूम)" else "🔇 चैट वॉइस जवाब म्यूट",
+                                    if (chatSpeakAloud) "🔊 चैट वॉइस जवाब चालू (फुल वॉल्यूम)" else "🔇 आवाज़ बंद व म्यूट की गई",
                                     Toast.LENGTH_SHORT
                                 ).show()
                             },

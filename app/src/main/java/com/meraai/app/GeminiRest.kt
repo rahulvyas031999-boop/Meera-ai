@@ -353,7 +353,9 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
         throw (lastErr ?: IOException("Vision analysis failed on all fallback models"))
     }
 
-    // ---------- 3. Expressive TTS (Persona Style Directing + Glitch-Free WAV Parser) ----------
+    private val ttsRateLimitCooldown = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    // ---------- 3. Expressive TTS (Persona Style Directing + Smart 429 Cooldown + Glitch-Free WAV Parser) ----------
     suspend fun tts(
         text: String,
         voice: String,
@@ -396,7 +398,11 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
                 }
             }
         }
-        val ttsList = (listOf(preferredTts) + Cfg.TTS_MODELS).distinct()
+        val nowCooldownMs = System.currentTimeMillis()
+        val rawTtsList = (listOf(preferredTts) + Cfg.TTS_MODELS).distinct()
+        val readyTts = rawTtsList.filter { (ttsRateLimitCooldown[it] ?: 0L) <= nowCooldownMs }
+        val coolingTts = rawTtsList.filter { (ttsRateLimitCooldown[it] ?: 0L) > nowCooldownMs }
+        val ttsList = readyTts + coolingTts
         for (ttsModel in ttsList) {
             val styles = if (ttsModel.startsWith("gemini-3.8")) listOf(true, false) else listOf(false)
             for (withStyle in styles) {
@@ -429,6 +435,11 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
                     throw e
                 } catch (e: Exception) {
                     last = e
+                    val errMsg = e.message.orEmpty()
+                    if (errMsg.contains("429") || errMsg.contains("RESOURCE_EXHAUSTED", ignoreCase = true)) {
+                        ttsRateLimitCooldown[ttsModel] = System.currentTimeMillis() + 65_000L
+                        break
+                    }
                 }
             }
         }
