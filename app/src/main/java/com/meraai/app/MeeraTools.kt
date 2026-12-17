@@ -3461,20 +3461,33 @@ object MeeraTools {
     fun looksLikeCommand(text: String): Boolean {
         val low = text.lowercase().trim()
         if (low.isBlank()) return false
-        val strongExecVerbs = listOf(
-            "खोलो", "खोल दो", "ओपन", "चलाओ", "चला दो", "प्ले करो", "भेजो", "भेज दो",
-            "बनाओ", "बना दो", "बनवाओ", "कॉल ", "फोन लगाओ", "मिलाओ", "डाउनलोड", "सेव करो",
-            "सर्च करो", "टैप करो", "क्लिक करो", "स्क्रॉल", "बंद करो", "स्टेटस लगा", "रिप्लाई कर",
-            "open ", "launch ", "play ", "send ", "create ", "make ", "call ", "download ",
-            "save ", "tap ", "click ", "scroll ", "reply ", "post ", "search "
+
+        // Pure file/Excel creation or code requests belong to File Studio / Chat Brain, NOT Android UI AgentLoop
+        val isFileOrCodeCreate = listOf("excel", "एक्सेल", "xlsx", "pdf", "पीडीएफ", "word", "docx", "python", "कोड", "script", "स्क्रिप्ट", "प्रोग्राम").any { low.contains(it) }
+        val namesExternalAiApp = listOf("chatgpt", "चैटजीपीटी", "claude", "क्लाउड", "meta ai", "मेटा एआई", "gemini app", "जेमिनी ऐप").any { low.contains(it) }
+        if (isFileOrCodeCreate && !namesExternalAiApp && !listOf("व्हाट्स", "whatsapp", "भेज", "send", "खोलो", "open ").any { low.contains(it) }) {
+            return false
+        }
+
+        val deviceActionVerbs = listOf(
+            "खोलो", "खोल दो", "ओपन करो", "ओपन कर दो", "चलाओ", "चला दो", "प्ले करो",
+            "भेजो", "भेज दो", "मैसेज करो", "मैसेज कर दो", "कॉल करो", "कॉल लगाओ", "कॉल मिलाओ", "फोन लगाओ", "मिलाओ",
+            "सर्च करो", "टैप करो", "क्लिक करो", "स्क्रॉल", "बंद करो", "बंद कर दो", "स्टेटस लगा", "रिप्लाई करो", "रिप्लाई कर दो",
+            "बैक करो", "पीछे जाओ", "वापस जाओ", "होम स्क्रीन", "अनलॉक करो",
+            "open ", "launch ", "play ", "send ", "call ", "dial ", "tap ", "click ", "scroll ", "reply ", "post ", "search ", "go back", "go home"
         )
-        val isPureTeachOrChat = listOf(
-            "क्या होता", "क्या होती", "क्या है", "कैसे सीख", "कैसे बन", "कैसे काम",
-            "समझाओ", "सिखाओ", "मतलब क्या", "बातें करनी", "गपशप", "कहानी सुनाओ",
-            "what is", "how does", "how to learn", "explain ", "teach me", "tell me about"
+        val hasDeviceVerb = deviceActionVerbs.any { low.contains(it) } ||
+            (namesExternalAiApp && listOf("बनाओ", "बना दो", "बनवाओ", "पूछो", "लिखो", "डाउनलोड", "सेव", "create", "generate", "ask", "download").any { low.contains(it) })
+
+        val isInfoOrChatQuestion = listOf(
+            "क्या-क्या", "क्या क्या", "अच्छे से बता", "डिटेल में", "विस्तार से", "कौन से", "कौन-कौन", "के बारे में",
+            "क्या होता", "क्या होती", "क्या है", "कैसे सीख", "कैसे बन", "कैसे काम", "मॉडल", "model",
+            "समझाओ", "सिखाओ", "मतलब क्या", "बातें करनी", "गपशप", "कहानी सुनाओ", "अच्छा लगा", "पता चला",
+            "what is", "what are", "which model", "how does", "how to learn", "explain", "teach me", "tell me about", "in detail"
         ).any { low.contains(it) }
-        if (isPureTeachOrChat && strongExecVerbs.none { low.contains(it) }) return false
-        return CMD_HINTS.any { low.contains(it) }
+
+        if (isInfoOrChatQuestion && !hasDeviceVerb) return false
+        return hasDeviceVerb
     }
 }
 

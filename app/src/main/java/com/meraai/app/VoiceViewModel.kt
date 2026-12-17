@@ -517,8 +517,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     }
 
     private fun preferredCompanionTtsModel(): String {
-        val m = prefs.ttsModel
-        return if (m.isBlank() || m == "gemini-3.8-flash-lite-tts") "gemini-3.8-flash-tts" else m
+        return prefs.ttsModel.ifBlank { Cfg.TTS_MODELS.first() }
     }
 
     private val chatTtsGen = java.util.concurrent.atomic.AtomicInteger(0)

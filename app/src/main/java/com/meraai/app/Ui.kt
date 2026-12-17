@@ -1487,6 +1487,8 @@ private fun ChatTabContent(ui: UiState, vm: VoiceViewModel) {
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
+        // Claude / ChatGPT-Style 1-Tap Model Bar (Brain + TTS + Voice Note Transcribe)
+        MeeraChatModelBar(ui, vm)
         // Header + Top / End 1-Tap Jump Buttons + Clear
         Row(
             Modifier.fillMaxWidth().padding(bottom = 6.dp),

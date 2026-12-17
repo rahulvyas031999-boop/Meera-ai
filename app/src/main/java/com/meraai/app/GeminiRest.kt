@@ -288,7 +288,8 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
     suspend fun generatePlan(task: String, currentScreen: String): List<String> = withContext(Dispatchers.IO) {
         val prompt = """
             You are an expert Android phone automation planner.
-            Break the user's task into 2 to 8 ordered, simple steps.
+            CRITICAL FIRST CHECK: If the user's message is a general chat question, discussion, explanation request, or asking about AI models/features/details (NOT an explicit command to tap/open/control a phone app), return an EMPTY JSON array [] immediately!
+            Otherwise, break the phone UI task into 1 to 8 ordered, simple steps.
             Each step must be achievable by ONE simple action.
             Consider the CURRENT SCREEN: $currentScreen
             Output ONLY a valid JSON array of strings. No markdown, no explanation.
@@ -308,12 +309,12 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    emptyList()
+                    null
                 }
             }
-            if (!planList.isNullOrEmpty()) return@withContext planList
+            if (planList != null) return@withContext planList
         }
-        listOf(task.lineSequence().firstOrNull()?.trim().orEmpty().ifBlank { "Execute task" })
+        emptyList()
     }
 
     suspend fun generateQuickAutoReply(sender: String, incomingMsg: String, rule: String, persona: String): String = withContext(Dispatchers.IO) {
