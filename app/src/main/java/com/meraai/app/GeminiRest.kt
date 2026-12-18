@@ -91,8 +91,8 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
         val sttList = orderByCooldown((listOf(preferredStt) + Cfg.STT_MODELS).distinct())
         for ((idx, m) in sttList.withIndex()) {
             try {
-                val structured = m != "gemini-3.5-transcribe"
-                val promptText = if (structured) sttPrompt else "Transcribe clear spoken words only. Ignore coughs or background noise."
+                val structured = !m.contains("transcribe", ignoreCase = true)
+                val promptText = if (structured) sttPrompt else "Transcribe ONLY clear near-field human speech (Hindi in Devanagari, Hinglish, or English). Preserve names like Meera, Rahul, WhatsApp, Excel, PDF, Termux, Hydrogen accurately. Ignore coughs, silence, or distant background noise."
                 val body = JSONObject().put(
                     "contents", JSONArray().put(
                         JSONObject().put("role", "user").put(

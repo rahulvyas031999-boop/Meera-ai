@@ -5,6 +5,7 @@ import org.json.JSONArray
 
 object Cfg {
     val LIVE_MODELS = listOf(
+        "gemini-live-1",
         "gemini-4-live",
         "gemini-3.8-live",
         "gemini-3.1-flash-live-preview",
@@ -22,8 +23,9 @@ object Cfg {
     )
 
     val STT_ENGINE_OPTIONS = listOf(
+        "gemini-transcribe-1" to "⚡ Gemini Transcribe 1 (93 Langs · GA)",
         "gemini-3.5-flash-lite" to "🎙️ Fast Hinglish STT (~2.3s)",
-        "gemini-3.5-transcribe" to "⚡ Dedicated Transcribe (~1.6s)",
+        "gemini-3.5-transcribe" to "⚡ Gemini 3.5 Transcribe (Backup)",
         "gemini-3.5-flash" to "🎯 High Accuracy STT (~2.4s)",
         "gemini-3.1-flash-lite" to "🛡️ Backup STT"
     )

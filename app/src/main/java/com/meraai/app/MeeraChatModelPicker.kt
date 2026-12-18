@@ -59,6 +59,8 @@ private fun shortModelBadge(modelId: String): String {
         "3.8-flash-tts" in m -> "3.8 HD TTS"
         "3.1-flash-tts" in m -> "3.1 TTS"
         "2.5-flash" in m && "tts" in m -> "2.5 TTS"
+        "transcribe-1" in m -> "Transcribe 1"
+        "live-1" in m -> "Live 1"
         "3.5-transcribe" in m -> "3.5 Transcribe"
         "3.8-flash" in m -> "3.8 Flash"
         "3.7-flash" in m -> "3.7 Flash"
