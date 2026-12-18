@@ -244,6 +244,8 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         val companionAndGraph = MeeraMemoryManager.buildCompanionAndGraphPromptBlock(appCtx, queryHint)
         val syncBlock = buildString {
             append("\n\n[LIVE SYSTEM & RECENT ACTIVITY SYNC — YOU KNOW EVERYTHING THAT HAPPENED EVEN WHEN MIC WAS OFF]:\n")
+            val exactLocalNow = java.text.SimpleDateFormat("EEEE, dd MMMM yyyy | hh:mm a", java.util.Locale.ENGLISH).format(java.util.Date())
+            append("• Exact Current Local Date & Time RIGHT NOW: $exactLocalNow (ALWAYS trust this exact date, day, and time when asked — NEVER guess dates from filenames or older chats!)\n")
             val activeBatch = MeeraFileVault.activeBatchFlow.value
             val activeFile = MeeraFileVault.activeFileFlow.value
             val totalVaultCount = MeeraFileVault.filesFlow.value.size

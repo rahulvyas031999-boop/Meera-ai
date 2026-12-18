@@ -3233,38 +3233,38 @@ object MeeraTools {
                         // Stage 1 Send: Green Send/Next FAB on "Send to..." picker
                         val stage1 = svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें") || svc.clickByText("Next")
                         if (stage1) {
-                            // Stage 2 Send: Zero-overhead screen-state check (never taps Mic button inside open chat!)
+                            // Stage 2 Send: <1ms View-ID state check (instant exit on images, 2-stage kept for Excel/PDF dialogs, 0% Mic tap!)
                             var confirmedInsideChat = false
                             for (attempt in 1..2) {
-                                Thread.sleep(if (attempt == 1) 1150L else 950L)
-                                val midScr = svc.readScreenElements(45).lowercase()
-                                val stillPicker = midScr.contains("send to...") || midScr.contains("frequently contacted")
-                                if (stillPicker) break
-                                val onStage2Dialog = midScr.contains("add a caption") ||
-                                    midScr.contains("कैप्शन") ||
-                                    (midScr.contains("cancel") && midScr.contains("send")) ||
-                                    (midScr.contains("रद्द") && midScr.contains("भेजें"))
-                                val alreadyInsideChat = !onStage2Dialog && (
-                                    midScr.contains("voice message") ||
-                                        midScr.contains("वॉइस मैसेज") ||
-                                        midScr.contains("video call") ||
-                                        midScr.contains("वीडियो कॉल") ||
-                                        midScr.contains("voice call") ||
-                                        midScr.contains("type a message") ||
-                                        (midScr.contains("[input]") && (midScr.contains("message") || midScr.contains("मैसेज")))
-                                    )
-                                if (alreadyInsideChat) {
+                                Thread.sleep(if (attempt == 1) 950L else 850L)
+                                if (svc.isWhatsAppInsideOpenChat()) {
                                     confirmedInsideChat = true
                                     break
                                 }
-                                if (onStage2Dialog) {
+                                val isConfirmDlg = svc.isWhatsAppConfirmDialogOpen()
+                                val isCaptionScr = svc.isWhatsAppMediaCaptionScreenOpen()
+                                if (isConfirmDlg) {
+                                    svc.clickByText("Send") || svc.clickByText("भेजें") || svc.clickWhatsAppSendButton()
+                                    continue
+                                }
+                                if (isCaptionScr) {
+                                    svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
+                                    continue
+                                }
+                                // Fallback lightweight check only when View IDs did not match (e.g. OEM/regional WhatsApp)
+                                val midScr = svc.readScreenElements(35).lowercase()
+                                if (midScr.contains("send to...") || midScr.contains("frequently contacted")) break
+                                if (midScr.contains("add a caption") || midScr.contains("कैप्शन")) {
                                     svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
                                 } else {
+                                    if (midScr.contains("voice message") || midScr.contains("video call") || midScr.contains("voice call")) {
+                                        confirmedInsideChat = true
+                                    }
                                     break
                                 }
                             }
-                            if (!confirmedInsideChat) Thread.sleep(900)
-                            val finalScr = if (confirmedInsideChat) "" else svc.readScreenElements(40).lowercase()
+                            if (!confirmedInsideChat) Thread.sleep(750)
+                            val finalScr = if (confirmedInsideChat || svc.isWhatsAppInsideOpenChat()) "" else svc.readScreenElements(35).lowercase()
                             val verifiedSent = !finalScr.contains("send to...") &&
                                 !finalScr.contains("frequently contacted") &&
                                 !finalScr.contains("add a caption") &&

@@ -736,26 +736,96 @@ class MeeraAccessibilityService : AccessibilityService() {
         return false
     }
 
-    /** WhatsApp Dedicated Send Button Clicker (by #id com.whatsapp:id/send or exact contentDescription) */
+    /** WhatsApp Dedicated Send Button Clicker — HARD MIC-BUTTON GUARD (NEVER taps Voice Note Mic!) */
     fun clickWhatsAppSendButton(): Boolean {
         val root = rootInActiveWindow ?: return false
-        val idCandidates = listOf(
+        fun isVoiceMicNode(n: AccessibilityNodeInfo): Boolean {
+            val desc = "${n.text ?: ""} ${n.contentDescription ?: ""}".lowercase()
+            return listOf("voice", "mic", "record", "audio", "वॉइस", "माइक", "रिकॉर्ड", "ऑडियो").any { desc.contains(it) }
+        }
+        val primaryIds = listOf(
             "com.whatsapp:id/send",
-            "com.whatsapp.w4b:id/send",
-            "com.whatsapp:id/conversation_entry_action_button"
+            "com.whatsapp.w4b:id/send"
         )
-        for (resId in idCandidates) {
+        for (resId in primaryIds) {
             val nodes = root.findAccessibilityNodeInfosByViewId(resId)
             if (!nodes.isNullOrEmpty()) {
                 for (n in nodes) {
-                    if (n.isVisibleToUser && performClickOnNode(n)) return true
+                    if (n.isVisibleToUser && !isVoiceMicNode(n) && performClickOnNode(n)) return true
                 }
             }
         }
-        // Fallback: exact contentDescription "Send" or "भेजें"
+        // Only click conversation_entry_action_button when it explicitly represents SEND (never when it is the Voice Mic!)
+        val actionIds = listOf(
+            "com.whatsapp:id/conversation_entry_action_button",
+            "com.whatsapp.w4b:id/conversation_entry_action_button"
+        )
+        for (resId in actionIds) {
+            val nodes = root.findAccessibilityNodeInfosByViewId(resId)
+            if (!nodes.isNullOrEmpty()) {
+                for (n in nodes) {
+                    if (!n.isVisibleToUser || isVoiceMicNode(n)) continue
+                    val desc = "${n.text ?: ""} ${n.contentDescription ?: ""}".lowercase().trim()
+                    val isExplicitSend = desc == "send" || desc == "भेजें" || desc == "next" || desc.startsWith("send ")
+                    if (isExplicitSend && performClickOnNode(n)) return true
+                }
+            }
+        }
+        // Fallback: exact contentDescription "Send" or "भेजें" (never matching Mic)
         val exactSend = findExactNode(root, "Send") ?: findExactNode(root, "भेजें") ?: findExactNode(root, "Send message")
-        if (exactSend != null) return performClickOnNode(exactSend)
+        if (exactSend != null && !isVoiceMicNode(exactSend)) return performClickOnNode(exactSend)
         return false
+    }
+
+    /** <1ms View-ID check: true ONLY when WhatsApp shows a real AlertDialog ("Send file to X?" with Send + Cancel buttons) */
+    fun isWhatsAppConfirmDialogOpen(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val b1 = root.findAccessibilityNodeInfosByViewId("android:id/button1")?.firstOrNull { it.isVisibleToUser } ?: return false
+        val b2 = root.findAccessibilityNodeInfosByViewId("android:id/button2")?.firstOrNull { it.isVisibleToUser } ?: return false
+        val t1 = "${b1.text ?: ""} ${b1.contentDescription ?: ""}".lowercase()
+        val t2 = "${b2.text ?: ""} ${b2.contentDescription ?: ""}".lowercase()
+        val posIsSend = t1.contains("send") || t1.contains("भेजें") || t1.contains("ok")
+        val negIsCancel = t2.contains("cancel") || t2.contains("रद्द")
+        return posIsSend && negIsCancel
+    }
+
+    /** <1ms View-ID check: true ONLY when WhatsApp is on Media Preview / "Add a caption" screen */
+    fun isWhatsAppMediaCaptionScreenOpen(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val capIds = listOf(
+            "com.whatsapp:id/caption",
+            "com.whatsapp.w4b:id/caption",
+            "com.whatsapp:id/media_caption_layout",
+            "com.whatsapp.w4b:id/media_caption_layout"
+        )
+        for (id in capIds) {
+            if (root.findAccessibilityNodeInfosByViewId(id)?.any { it.isVisibleToUser } == true) return true
+        }
+        return false
+    }
+
+    /** <1ms View-ID check: true ONLY when WhatsApp is already inside an open chat conversation */
+    fun isWhatsAppInsideOpenChat(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (isWhatsAppConfirmDialogOpen() || isWhatsAppMediaCaptionScreenOpen()) return false
+        val chatEntryIds = listOf(
+            "com.whatsapp:id/entry",
+            "com.whatsapp.w4b:id/entry",
+            "com.whatsapp:id/voice_note_btn",
+            "com.whatsapp.w4b:id/voice_note_btn"
+        )
+        for (id in chatEntryIds) {
+            if (root.findAccessibilityNodeInfosByViewId(id)?.any { it.isVisibleToUser } == true) return true
+        }
+        val actNodes = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/conversation_entry_action_button").orEmpty() +
+            root.findAccessibilityNodeInfosByViewId("com.whatsapp.w4b:id/conversation_entry_action_button").orEmpty()
+        return actNodes.any { n ->
+            if (!n.isVisibleToUser) false
+            else {
+                val desc = "${n.text ?: ""} ${n.contentDescription ?: ""}".lowercase()
+                listOf("voice", "mic", "record", "वॉइस", "माइक").any { desc.contains(it) }
+            }
+        }
     }
 
     /**
