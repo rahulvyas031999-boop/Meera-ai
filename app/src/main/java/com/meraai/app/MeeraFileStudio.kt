@@ -798,34 +798,7 @@ object MeeraFileStudio {
         }
 
         val allSources = sourceItems.ifEmpty { listOfNotNull(sourceItem) }.distinctBy { it.id }.take(6)
-        val parts = JSONArray()
         val imgMaxDim = if (allSources.size > 1) 1800 else 2200
-        var totalPdfBytes = 0L
-        allSources.forEachIndexed { idx, sItem ->
-            if (allSources.size > 1) {
-                parts.put(JSONObject().put("text", "SOURCE FILE ${idx + 1} OF ${allSources.size}: '${sItem.name}' (${sItem.kind})"))
-            }
-            when (sItem.kind) {
-                "IMAGE" -> {
-                    MeeraFileVault.compressImageForLiveOrGemini(sItem, imgMaxDim)?.let { jpg ->
-                        parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64(jpg))))
-                    }
-                }
-                "PDF" -> {
-                    val f = File(sItem.localPath)
-                    if (f.exists() && totalPdfBytes + f.length() <= 14L * 1024L * 1024L) {
-                        totalPdfBytes += f.length()
-                        parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "application/pdf").put("data", b64(f.readBytes()))))
-                    }
-                }
-                else -> {
-                    val txt = MeeraFileVault.extractFullText(sItem, if (allSources.size > 1) 14000 else 24000)
-                    if (txt.isNotBlank()) {
-                        parts.put(JSONObject().put("text", "EXISTING SOURCE FILE '${sItem.name}' (${sItem.kind}):\n$txt"))
-                    }
-                }
-            }
-        }
         val recentExcelNotes = if (fmt == "EXCEL" && sourceItem != null && sourceItem.kind != "EXCEL") {
             MeeraFileVault.ensureLoaded(ctx)
             MeeraFileVault.filesFlow.value
@@ -839,14 +812,58 @@ object MeeraFileStudio {
         val multiFileHint = if (allSources.size > 1) {
             "\n\nMULTI-FILE INPUT (${allSources.size} files attached: ${allSources.joinToString(", ") { it.name }}): Extract data from ALL ${allSources.size} files completely — NEVER skip any image or page! If they are continuation pages of the same table, merge all rows cleanly in order; if they are separate lots/bills/parties, give each its own tab in `sheets[]`."
         } else ""
-        parts.put(JSONObject().put("text", "$schemaPrompt$existingLotCtx$multiFileHint\n\nUSER INSTRUCTION:\n$instruction"))
 
-        val body = JSONObject()
-            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-            .put("generationConfig", JSONObject()
-                .put("responseMimeType", "application/json")
-                .put("temperature", 0.1)
-                .put("maxOutputTokens", 8192))
+        var hasNativeOfficePayload = false
+        fun buildStudioBody(allowNativeOffice: Boolean): JSONObject {
+            val partsArr = JSONArray()
+            var totalBinBytes = 0L
+            allSources.forEachIndexed { idx, sItem ->
+                if (allSources.size > 1) {
+                    partsArr.put(JSONObject().put("text", "SOURCE FILE ${idx + 1} OF ${allSources.size}: '${sItem.name}' (${sItem.kind})"))
+                }
+                when (sItem.kind) {
+                    "IMAGE" -> {
+                        MeeraFileVault.compressImageForLiveOrGemini(sItem, imgMaxDim)?.let { jpg ->
+                            partsArr.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64(jpg))))
+                        }
+                    }
+                    "PDF" -> {
+                        val f = File(sItem.localPath)
+                        if (f.exists() && totalBinBytes + f.length() <= 14L * 1024L * 1024L) {
+                            totalBinBytes += f.length()
+                            partsArr.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "application/pdf").put("data", b64(f.readBytes()))))
+                        }
+                    }
+                    else -> {
+                        val remaining = (14L * 1024L * 1024L - totalBinBytes).coerceAtLeast(0L)
+                        val nativeOffice = if (allowNativeOffice && remaining > 0L) {
+                            MeeraFileVault.readNativeOfficeBytes(sItem, remaining)
+                        } else null
+                        if (nativeOffice != null) {
+                            totalBinBytes += nativeOffice.second.size.toLong()
+                            hasNativeOfficePayload = true
+                            MeeraDebugLog.log("FILE_STUDIO", "Native Office source attached: ${sItem.name} (${nativeOffice.first})")
+                            partsArr.put(JSONObject().put("inlineData", JSONObject().put("mimeType", nativeOffice.first).put("data", b64(nativeOffice.second))))
+                        } else {
+                            val txt = MeeraFileVault.extractFullText(sItem, if (allSources.size > 1) 14000 else 24000)
+                            if (txt.isNotBlank()) {
+                                partsArr.put(JSONObject().put("text", "EXISTING SOURCE FILE '${sItem.name}' (${sItem.kind}):\n$txt"))
+                            }
+                        }
+                    }
+                }
+            }
+            partsArr.put(JSONObject().put("text", "$schemaPrompt$existingLotCtx$multiFileHint\n\nUSER INSTRUCTION:\n$instruction"))
+            return JSONObject()
+                .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", partsArr)))
+                .put("generationConfig", JSONObject()
+                    .put("responseMimeType", "application/json")
+                    .put("temperature", 0.1)
+                    .put("maxOutputTokens", 8192))
+        }
+
+        val body = buildStudioBody(allowNativeOffice = true)
+        var fallbackTextBody: JSONObject? = null
 
         val apiHost = "generativelanguage." + "googleapis.com"
         val defaultQueue = listOf(
@@ -869,35 +886,45 @@ object MeeraFileStudio {
                     MeeraBackgroundMonitor.updateProgress(taskId, pct, "मॉडल '$model' से फ़ाइल डेटा तैयार हो रहा है...", model)
                 }
                 val client = if (model.contains("hydrogen")) hydrogenHttp else http
-                val req = Request.Builder()
-                    .url("https://$apiHost/v1beta/models/$model:generateContent")
-                    .header("x-goog-api-key", apiKey)
-                    .post(body.toString().toRequestBody("application/json".toMediaType()))
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        val codeNum = resp.code
-                        MeeraDebugLog.log("FILE_STUDIO", "Model $model HTTP $codeNum: ${resp.body?.string()?.take(180)}")
-                        if (taskId > 0L) {
-                            MeeraBackgroundMonitor.updateProgress(taskId, (24 + idx * 8).coerceAtMost(58), "$model व्यस्त (HTTP $codeNum) → अगले मॉडल पर शिफ्ट...", model)
+                val payloadsToTry = mutableListOf(body)
+                var retryIdx = 0
+                while (retryIdx < payloadsToTry.size) {
+                    val activeBody = payloadsToTry[retryIdx]
+                    retryIdx++
+                    val req = Request.Builder()
+                        .url("https://$apiHost/v1beta/models/$model:generateContent")
+                        .header("x-goog-api-key", apiKey)
+                        .post(activeBody.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            val codeNum = resp.code
+                            MeeraDebugLog.log("FILE_STUDIO", "Model $model HTTP $codeNum:${resp.body?.string()?.take(180)}")
+                            if (codeNum == 400 && hasNativeOfficePayload && payloadsToTry.size == 1) {
+                                MeeraDebugLog.log("FILE_STUDIO", "Native Office HTTP 400 on $model -> retrying with extracted text fallback")
+                                if (fallbackTextBody == null) fallbackTextBody = buildStudioBody(allowNativeOffice = false)
+                                fallbackTextBody?.let { payloadsToTry.add(it) }
+                            } else if (taskId > 0L) {
+                                MeeraBackgroundMonitor.updateProgress(taskId, (24 + idx * 8).coerceAtMost(58), "$model व्यस्त (HTTP $codeNum) → अगले मॉडल पर शिफ्ट...", model)
+                            }
+                            return@use
                         }
-                        return@use
-                    }
-                    val j = JSONObject(resp.body!!.string())
-                    val outParts = j.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                    val sb = StringBuilder()
-                    if (outParts != null) {
-                        for (i in 0 until outParts.length()) {
-                            sb.append(outParts.optJSONObject(i)?.optString("text", "") ?: "")
+                        val j = JSONObject(resp.body!!.string())
+                        val outParts = j.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                        val sb = StringBuilder()
+                        if (outParts != null) {
+                            for (i in 0 until outParts.length()) {
+                                sb.append(outParts.optJSONObject(i)?.optString("text", "") ?: "")
+                            }
                         }
-                    }
-                    val rawTxt = sb.toString().trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
-                    val startIdx = rawTxt.indexOf('{')
-                    val endIdx = rawTxt.lastIndexOf('}')
-                    if (startIdx >= 0 && endIdx > startIdx) {
-                        return JSONObject(rawTxt.substring(startIdx, endIdx + 1)) to model
-                    } else {
-                        MeeraDebugLog.log("FILE_STUDIO", "Model $model returned non-JSON (${rawTxt.length} chars)")
+                        val rawTxt = sb.toString().trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+                        val startIdx = rawTxt.indexOf('{')
+                        val endIdx = rawTxt.lastIndexOf('}')
+                        if (startIdx >= 0 && endIdx > startIdx) {
+                            return JSONObject(rawTxt.substring(startIdx, endIdx + 1)) to model
+                        } else {
+                            MeeraDebugLog.log("FILE_STUDIO", "Model $model returned non-JSON (${rawTxt.length} chars)")
+                        }
                     }
                 }
             } catch (e: Exception) {

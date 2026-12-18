@@ -653,11 +653,95 @@ object MeeraFileVault {
         } catch (_: Exception) { null }
     }
 
+    fun nativeOfficeMimeFor(item: SharedFileItem): String? {
+        val ext = item.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when (ext) {
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            "xls" -> "application/vnd.ms-excel"
+            "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "doc" -> "application/msword"
+            "pptx" -> "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            "ppt" -> "application/vnd.ms-powerpoint"
+            "ods" -> "application/vnd.oasis.opendocument.spreadsheet"
+            "odt" -> "application/vnd.oasis.opendocument.text"
+            "odp" -> "application/vnd.oasis.opendocument.presentation"
+            else -> null
+        }
+    }
+
+    fun readNativeOfficeBytes(item: SharedFileItem, maxBytes: Long = 14L * 1024L * 1024L): Pair<String, ByteArray>? {
+        val mime = nativeOfficeMimeFor(item) ?: return null
+        val f = File(item.localPath)
+        if (!f.exists() || f.length() !in 1L..maxBytes) return null
+        return try {
+            mime to f.readBytes()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun executeVaultGeminiWithFallback(
+        apiKey: String,
+        primaryParts: JSONArray,
+        fallbackPartsProvider: (() -> JSONArray?)? = null
+    ): String {
+        val apiHost = "generativelanguage." + "googleapis" + ".com"
+        val primaryBody = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", primaryParts)))
+        var fallbackBody: JSONObject? = null
+        var lastErr = ""
+
+        fun runCall(model: String, body: JSONObject): Pair<String?, Int> {
+            val req = Request.Builder()
+                .url("https://$apiHost/v1beta/models/$model:generateContent")
+                .header("x-goog-api-key", apiKey)
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val j = JSONObject(resp.body!!.string())
+                    val outParts = j.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                    val sb = StringBuilder()
+                    if (outParts != null) for (i in 0 until outParts.length()) sb.append(outParts.optJSONObject(i)?.optString("text", "") ?: "")
+                    val txt = sb.toString().trim()
+                    if (txt.isNotBlank()) return txt to resp.code
+                }
+                return null to resp.code
+            }
+        }
+
+        for (model in listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-flash-lite-latest")) {
+            try {
+                val (ans, code) = runCall(model, primaryBody)
+                if (!ans.isNullOrBlank()) return ans
+                lastErr = "HTTP $code"
+                if (code == 400 && fallbackPartsProvider != null) {
+                    if (fallbackBody == null) {
+                        val fbParts = fallbackPartsProvider()
+                        if (fbParts != null) {
+                            fallbackBody = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", fbParts)))
+                        }
+                    }
+                    fallbackBody?.let { fb ->
+                        MeeraDebugLog.log("VAULT", "Native Office HTTP 400 on $model -> retrying with extracted text fallback")
+                        val (fbAns, fbCode) = runCall(model, fb)
+                        if (!fbAns.isNullOrBlank()) return fbAns
+                        lastErr = "HTTP $fbCode"
+                    }
+                }
+            } catch (e: Exception) {
+                lastErr = e.message ?: "error"
+            }
+        }
+        return "फ़ाइल पढ़ने में दिक्कत आई ($lastErr)।"
+    }
+
     fun analyzeFileWithGemini(ctx: Context, item: SharedFileItem, question: String): String {
         val apiKey = Prefs(ctx).getTaskApiKey()
         if (apiKey.isBlank()) return "पहले Gemini API Key डालें ताकि मैं इस फ़ाइल को पढ़ सकूँ।"
         val prompt = question.trim().ifBlank { "इस फ़ाइल को ध्यान से पढ़ो और मुख्य जानकारी आसान Hinglish में समझाओ।" }
         val parts = JSONArray()
+        var fallbackProvider: (() -> JSONArray?)? = null
+
         when (item.kind) {
             "IMAGE" -> {
                 val jpg = compressImageForLiveOrGemini(item) ?: return "यह इमेज फ़ाइल पढ़ी नहीं जा सकी।"
@@ -671,32 +755,26 @@ object MeeraFileVault {
                 parts.put(JSONObject().put("text", "User shared PDF '${item.name}'. Answer clearly in natural Hinglish:\n$prompt"))
             }
             else -> {
-                val content = extractFullText(item, 28000)
-                if (content.isBlank()) return "फ़ाइल '${item.name}' से टेक्स्ट नहीं निकल पाया।"
-                parts.put(JSONObject().put("text", "User shared file '${item.name}' (${item.kind}).\n\n=== CONTENT ===\n$content\n\n=== QUESTION ===\n$prompt\n\nAnswer clearly in natural Hinglish."))
+                val nativeOffice = readNativeOfficeBytes(item)
+                if (nativeOffice != null) {
+                    val (officeMime, officeBytes) = nativeOffice
+                    MeeraDebugLog.log("VAULT", "Native Office inline upload: ${item.name} ($officeMime, ${officeBytes.size / 1024} KB)")
+                    parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", officeMime).put("data", b64(officeBytes))))
+                    parts.put(JSONObject().put("text", "User shared native Office document '${item.name}' (${item.kind}). Inspect ALL sheets, formulas, tables, charts, and visual layout accurately, and answer clearly in natural Hinglish:\n$prompt"))
+                    fallbackProvider = {
+                        val content = extractFullText(item, 28000)
+                        if (content.isBlank()) null else JSONArray().put(
+                            JSONObject().put("text", "User shared file '${item.name}' (${item.kind}).\n\n=== CONTENT ===\n$content\n\n=== QUESTION ===\n$prompt\n\nAnswer clearly in natural Hinglish.")
+                        )
+                    }
+                } else {
+                    val content = extractFullText(item, 28000)
+                    if (content.isBlank()) return "फ़ाइल '${item.name}' से टेक्स्ट नहीं निकल पाया।"
+                    parts.put(JSONObject().put("text", "User shared file '${item.name}' (${item.kind}).\n\n=== CONTENT ===\n$content\n\n=== QUESTION ===\n$prompt\n\nAnswer clearly in natural Hinglish."))
+                }
             }
         }
-        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-        var lastErr = ""
-        for (model in listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-flash-lite-latest")) {
-            try {
-                val req = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
-                    .header("x-goog-api-key", apiKey)
-                    .post(body.toString().toRequestBody("application/json".toMediaType()))
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val j = JSONObject(resp.body!!.string())
-                        val outParts = j.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                        val sb = StringBuilder()
-                        if (outParts != null) for (i in 0 until outParts.length()) sb.append(outParts.optJSONObject(i)?.optString("text", "") ?: "")
-                        if (sb.toString().trim().isNotBlank()) return sb.toString().trim()
-                    } else lastErr = "HTTP ${resp.code}"
-                }
-            } catch (e: Exception) { lastErr = e.message ?: "error" }
-        }
-        return "फ़ाइल पढ़ने में दिक्कत आई ($lastErr)।"
+        return executeVaultGeminiWithFallback(apiKey, parts, fallbackProvider)
     }
 
     fun resolveTargetFilesForQuery(ctx: Context, query: String, chipVisible: Boolean): List<SharedFileItem> {
@@ -785,64 +863,66 @@ object MeeraFileVault {
         val apiKey = Prefs(ctx).getTaskApiKey()
         if (apiKey.isBlank()) return "पहले Gemini API Key डालें ताकि मैं इन फ़ाइलों को पढ़ सकूँ।"
         val prompt = question.trim().ifBlank { "इन सभी फ़ाइलों को ध्यान से पढ़ो और मुख्य जानकारी आसान बोलचाल की Hinglish में समझाओ।" }
-        val parts = JSONArray()
-        var attachedCount = 0
-        var totalPdfBytes = 0L
+        val namesSummary = unique.joinToString(", ") { it.name }
+        var usedNativeOffice = false
 
-        unique.forEachIndexed { idx, item ->
-            when (item.kind) {
-                "IMAGE" -> {
-                    val jpg = compressImageForLiveOrGemini(item, 1600)
-                    if (jpg != null) {
-                        parts.put(JSONObject().put("text", "=== FILE ${idx + 1} OF ${unique.size}: '${item.name}' (IMAGE) ==="))
-                        parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64(jpg))))
-                        attachedCount++
+        fun buildBatchParts(allowNativeOffice: Boolean): Pair<JSONArray, Int> {
+            val arr = JSONArray()
+            var count = 0
+            var totalBinBytes = 0L
+            unique.forEachIndexed { idx, item ->
+                when (item.kind) {
+                    "IMAGE" -> {
+                        val jpg = compressImageForLiveOrGemini(item, 1600)
+                        if (jpg != null) {
+                            arr.put(JSONObject().put("text", "=== FILE ${idx + 1} OF ${unique.size}: '${item.name}' (IMAGE) ==="))
+                            arr.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64(jpg))))
+                            count++
+                        }
                     }
-                }
-                "PDF" -> {
-                    val f = File(item.localPath)
-                    if (f.exists() && totalPdfBytes + f.length() <= 14L * 1024L * 1024L) {
-                        totalPdfBytes += f.length()
-                        parts.put(JSONObject().put("text", "=== FILE ${idx + 1} OF ${unique.size}: '${item.name}' (PDF) ==="))
-                        parts.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "application/pdf").put("data", b64(f.readBytes()))))
-                        attachedCount++
+                    "PDF" -> {
+                        val f = File(item.localPath)
+                        if (f.exists() && totalBinBytes + f.length() <= 14L * 1024L * 1024L) {
+                            totalBinBytes += f.length()
+                            arr.put(JSONObject().put("text", "=== FILE ${idx + 1} OF ${unique.size}: '${item.name}' (PDF) ==="))
+                            arr.put(JSONObject().put("inlineData", JSONObject().put("mimeType", "application/pdf").put("data", b64(f.readBytes()))))
+                            count++
+                        }
                     }
-                }
-                else -> {
-                    val content = extractFullText(item, 14000)
-                    if (content.isNotBlank()) {
-                        parts.put(JSONObject().put("text", "=== FILE ${idx + 1} OF ${unique.size}: '${item.name}' (${item.kind}) ===\n$content"))
-                        attachedCount++
+                    else -> {
+                        val remaining = (14L * 1024L * 1024L - totalBinBytes).coerceAtLeast(0L)
+                        val nativeOffice = if (allowNativeOffice && remaining > 0L) readNativeOfficeBytes(item, remaining) else null
+                        if (nativeOffice != null) {
+                            totalBinBytes += nativeOffice.second.size.toLong()
+                            usedNativeOffice = true
+                            arr.put(JSONObject().put("text", "=== FILE ${idx + 1} OF ${unique.size}: '${item.name}' (${item.kind} — NATIVE OFFICE) ==="))
+                            arr.put(JSONObject().put("inlineData", JSONObject().put("mimeType", nativeOffice.first).put("data", b64(nativeOffice.second))))
+                            count++
+                        } else {
+                            val content = extractFullText(item, 14000)
+                            if (content.isNotBlank()) {
+                                arr.put(JSONObject().put("text", "=== FILE ${idx + 1} OF ${unique.size}: '${item.name}' (${item.kind}) ===\n$content"))
+                                count++
+                            }
+                        }
                     }
                 }
             }
+            if (count > 0) {
+                arr.put(JSONObject().put("text", "User shared $count files together ($namesSummary). Examine ALL $count files carefully (including all sheets, formulas, charts, and visual layouts — never ignore any file!) and answer naturally in warm Hinglish:\n$prompt"))
+            }
+            return arr to count
         }
+
+        val (primaryParts, attachedCount) = buildBatchParts(allowNativeOffice = true)
         if (attachedCount == 0) return "इन फ़ाइलों को पढ़ा नहीं जा सका।"
-
-        val namesSummary = unique.joinToString(", ") { it.name }
-        parts.put(JSONObject().put("text", "User shared $attachedCount files together ($namesSummary). Examine ALL $attachedCount files carefully (never ignore any image/file!) and answer naturally in warm Hinglish:\n$prompt"))
-
-        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
-        var lastErr = ""
-        for (model in listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-flash-lite-latest")) {
-            try {
-                val req = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
-                    .header("x-goog-api-key", apiKey)
-                    .post(body.toString().toRequestBody("application/json".toMediaType()))
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val j = JSONObject(resp.body!!.string())
-                        val outParts = j.optJSONArray("candidates")?.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
-                        val sb = StringBuilder()
-                        if (outParts != null) for (i in 0 until outParts.length()) sb.append(outParts.optJSONObject(i)?.optString("text", "") ?: "")
-                        if (sb.toString().trim().isNotBlank()) return sb.toString().trim()
-                    } else lastErr = "HTTP ${resp.code}"
-                }
-            } catch (e: Exception) { lastErr = e.message ?: "error" }
-        }
-        return "फ़ाइलें पढ़ने में दिक्कत आई ($lastErr)।"
+        val fallbackProvider: (() -> JSONArray?)? = if (usedNativeOffice) {
+            {
+                val (fbArr, fbCount) = buildBatchParts(allowNativeOffice = false)
+                if (fbCount > 0) fbArr else null
+            }
+        } else null
+        return executeVaultGeminiWithFallback(apiKey, primaryParts, fallbackProvider)
     }
 
     fun getVaultSummaryForPrompt(ctx: Context): String {
