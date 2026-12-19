@@ -149,28 +149,29 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 history.add("model" to "$badge: $spokenSummary")
                 while (history.size > 40) history.removeAt(0)
             }
-            if (active) {
-                viewModelScope.launch(Dispatchers.IO) {
-                    if (prefs.mode == Mode.LIVE && live?.ready == true) {
-                        // Never cut off Meera mid-sentence or interrupt Rahul — wait calmly up to 9s
-                        var waited = 0
-                        while (active && waited < 9000 && (st == VState.ASSISTANT_SPEAKING || st == VState.USER_SPEAKING || player?.busy == true || activeToolsInFlight.get() > 0)) {
-                            kotlinx.coroutines.delay(250)
-                            waited += 250
-                        }
-                        if (active && live?.ready == true && st != VState.USER_SPEAKING) {
-                            live?.sendClientText(
-                                "[BACKGROUND WORKER RECEIPT: $title | success=$ok | $summary]. Cross-check the [PROOF] trace and final_screen before answering: if success=false or a required step failed/partial, report honestly what happened instead of claiming 100% done. Inform Rahul calmly in 1 short sentence.",
-                                turnComplete = true
-                            )
-                        }
-                    } else if (prefs.mode == Mode.MODULAR && st == VState.LISTENING && player?.busy != true && !turnOpen()) {
-                        try {
-                            val pcm = rest.tts(spokenSummary, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
-                            setState(VState.ASSISTANT_SPEAKING)
-                            player?.enqueue(pcm)
-                        } catch (_: Exception) {}
+            viewModelScope.launch(Dispatchers.IO) {
+                val liveReadyNow = active && prefs.mode == Mode.LIVE && live?.ready == true
+                if (liveReadyNow) {
+                    // Never cut off Meera mid-sentence or interrupt Rahul — wait calmly up to 9s
+                    var waited = 0
+                    while (active && waited < 9000 && (st == VState.ASSISTANT_SPEAKING || st == VState.USER_SPEAKING || player?.busy == true || activeToolsInFlight.get() > 0)) {
+                        kotlinx.coroutines.delay(250)
+                        waited += 250
                     }
+                    if (active && live?.ready == true && st != VState.USER_SPEAKING) {
+                        // Critical: clear stale audio mute flags so Live completion speech is NEVER dropped silently!
+                        dropAudio = false
+                        suppressModelReplyUntil = 0L
+                        live?.sendClientText(
+                            "[BACKGROUND WORKER RECEIPT: $title | success=$ok | $summary]. Cross-check the [PROOF] trace and final_screen before answering: if success=false or a required step failed/partial, report honestly what happened instead of claiming 100% done. Inform Rahul calmly in 1 short sentence.",
+                            turnComplete = true
+                        )
+                        return@launch
+                    }
+                }
+                // Guaranteed HD TTS fallback when Live mic is off/idle/reconnecting OR in Chat/Modular mode
+                if (!isLiveAudioActive()) {
+                    speakChatReplySafely(spokenSummary, 300, "", true)
                 }
             }
         }
@@ -196,6 +197,8 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                             waited += 300
                         }
                         if (active && live?.ready == true && st != VState.USER_SPEAKING) {
+                            dropAudio = false
+                            suppressModelReplyUntil = 0L
                             val promptMsg = if (ok) {
                                 "[BACKGROUND TASK FINISHED: '${rec.title}' (${rec.category}) completed successfully -> ${rec.currentStep}. Tell Rahul warmly and naturally in 1 short sentence that his file/task is ready.]"
                             } else {

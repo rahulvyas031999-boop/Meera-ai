@@ -233,7 +233,8 @@ object MeeraFileStudio {
                             if (sRaw.isEmpty()) continue
                             val sSum = parseIntSet(sObj.optJSONArray("sum_cols"))
                             val sDec = parseIntSet(sObj.optJSONArray("decimal_cols"))
-                            val auditedTab = auditAndNormalizeTable(sRaw, forExcel = true, aiSumCols = sSum, aiDecimalCols = sDec)
+                            val sPreserve = sObj.optBoolean("preserve_layout", false) || aiJson.optBoolean("preserve_layout", false)
+                            val auditedTab = auditAndNormalizeTable(sRaw, forExcel = true, aiSumCols = sSum, aiDecimalCols = sDec, preserveLayout = sPreserve)
                             sheetSpecs.add(ExcelSheetSpec(sName, auditedTab))
                         }
                     }
@@ -247,7 +248,8 @@ object MeeraFileStudio {
                         if (rawRows.isEmpty()) throw IllegalStateException("Excel के लिए कोई डेटा रो नहीं मिली")
                         val aiSumCols = parseIntSet(aiJson.optJSONArray("sum_cols"))
                         val aiDecCols = parseIntSet(aiJson.optJSONArray("decimal_cols"))
-                        val audited = auditAndNormalizeTable(rawRows, forExcel = true, aiSumCols = aiSumCols, aiDecimalCols = aiDecCols)
+                        val preserveLay = aiJson.optBoolean("preserve_layout", false)
+                        val audited = auditAndNormalizeTable(rawRows, forExcel = true, aiSumCols = aiSumCols, aiDecimalCols = aiDecCols, preserveLayout = preserveLay)
                         sheetSpecs.add(ExcelSheetSpec(sheetName, audited))
                     }
                     // Strip any stale AI-copied Summary tab before regenerating a fresh Summary
@@ -354,7 +356,7 @@ object MeeraFileStudio {
 
             MeeraDebugLog.log("FILE_AUDIT", "$fmt $finalName [$usedModel] -> $auditLog")
             MeeraBackgroundMonitor.updateProgress(taskId, 88, "Downloads और Shared Vault में सेव हो रही है...")
-            val savedToDownloads = saveToPublicDownloads(ctx, tempFile, finalName, mimeType)
+            val savedToDownloads = saveToPublicDownloads(ctx, tempFile, finalName, mimeType, overwriteExisting = isInPlaceEdit)
             val registered = MeeraFileVault.registerLocalFile(
                 ctx = ctx,
                 sourceFile = tempFile,
@@ -646,9 +648,16 @@ object MeeraFileStudio {
         forExcel: Boolean,
         aiSumCols: Set<Int> = emptySet(),
         aiDecimalCols: Set<Int> = emptySet(),
-        includeAverage: Boolean = true
+        includeAverage: Boolean = true,
+        preserveLayout: Boolean = false
     ): AuditedTable {
-        val (unwrappedRows, effSumCols, effDecCols) = unwrapSideBySideTable(rawRows, aiSumCols, aiDecimalCols)
+        val hasCustomFormulas = rawRows.drop(1).any { r -> r.any { it.trim().startsWith("=") && it.trim().length > 1 } }
+        val keepFreeLayout = preserveLayout || hasCustomFormulas
+        val (unwrappedRows, effSumCols, effDecCols) = if (keepFreeLayout) {
+            Triple(rawRows, aiSumCols, aiDecimalCols)
+        } else {
+            unwrapSideBySideTable(rawRows, aiSumCols, aiDecimalCols)
+        }
         val maxCols = unwrappedRows.maxOfOrNull { it.size } ?: 1
         val normalized = unwrappedRows.map { row ->
             if (row.size == maxCols) row.map { it.trim() }
@@ -656,7 +665,7 @@ object MeeraFileStudio {
         }.toMutableList()
 
         // Missing-Header Auto-Guard: If AI forgot header row & started with numbers, inject clean headers
-        if (normalized.isNotEmpty() && looksLikeDataRow(normalized.first())) {
+        if (!keepFreeLayout && normalized.isNotEmpty() && looksLikeDataRow(normalized.first())) {
             val autoHeader = when (maxCols) {
                 2 -> listOf("Sr No", "Value")
                 3 -> listOf("Sr No", "Roll / ID No", "Weight (kg)")
@@ -667,8 +676,8 @@ object MeeraFileStudio {
 
         val header = normalized.firstOrNull().orEmpty()
         val hasSummary = normalized.drop(1).any { isSummaryRow(it) }
-        val bodyRows = normalized.drop(1).filterNot { isSummaryRow(it) }
-        val dataRows = bodyRows.filterNot { isSectionRow(it) }
+        val bodyRows = if (keepFreeLayout) normalized.drop(1) else normalized.drop(1).filterNot { isSummaryRow(it) }
+        val dataRows = bodyRows.filterNot { isSectionRow(it) || isSummaryRow(it) }
 
         val serialCols = mutableSetOf<Int>()
         val numericCols = mutableSetOf<Int>()
@@ -708,8 +717,8 @@ object MeeraFileStudio {
         }
 
         var addedAutoSummary = false
-        // ALWAYS strip static AI summary rows and enforce live =SUM / =AVERAGE formulas (zero stale totals!)
-        if (dataRows.size >= 2 && numericCols.isNotEmpty()) {
+        // Only auto-inject bottom Total/Average when Gemini did NOT design a custom layout or custom live formulas
+        if (!keepFreeLayout && dataRows.size >= 2 && numericCols.isNotEmpty()) {
             normalized.clear()
             if (header.isNotEmpty()) normalized.add(header)
             normalized.addAll(bodyRows)
@@ -780,19 +789,16 @@ object MeeraFileStudio {
         taskId: Long = -1L,
         sourceItems: List<SharedFileItem> = listOfNotNull(sourceItem)
     ): Pair<JSONObject, String>? {
-        val naturalGuidance = "Use your full natural understanding of the user's document/image and instruction. " +
-            "Return clean, logical tabular data: " +
-            "(1) Put exact column titles in `headers` (never omit headers). If the image has NO printed headers, infer clean generic headers from the data pattern (e.g. `Sr No`, `Code / ID`, `Value`). CRITICAL: Keep ALL fields of one entry on the SAME row — NEVER split a 3-column entry like `1 | 7526 | 74.10` across two rows! " +
-            "(1b) When editing an existing multi-sheet Excel file, preserve the exact original tab names (e.g. `622208`, `622209`), do NOT rename them to Sheet1/Sheet2, and do NOT include the old `Summary` tab in `sheets[]`. " +
-            "(2) If a printed/handwritten page wraps the same table side-by-side in 2 or 3 vertical columns to save paper, UNWRAP it into ONE clean vertical table with the true logical columns (e.g. 3 columns instead of 6 duplicated columns), keeping each lot/section together in order! " +
-            "(3) MULTI-SHEET TABS (EXCEL): If the image/document contains 2 or more separate lots, parties, or distinct tables (e.g. Lot 622208 with 44 rolls and Lot 622209 with 19 rolls), return them as separate tabs inside `sheets: [{\"sheet_name\":\"Lot 622208\",\"headers\":[...],\"rows\":[...],\"sum_cols\":[...],\"decimal_cols\":[...]}, ...]` so each lot gets its own tab and its own live Total/Average! For a single table, use either a 1-item `sheets` array or top-level `headers` + `rows`. " +
-            "(4) Set `sum_cols` to the 0-based column indices that should have live =SUM / =AVERAGE totals (e.g. Weight, Amount, Qty — NEVER Serial/Roll/ID/Phone columns) and `decimal_cols` to columns needing 0.00 formatting. " +
-            "(5) Do NOT put Total/Average rows inside `rows` (the app adds live formulas automatically). " +
-            "(6) If any handwritten/blurry value is genuinely uncertain, note it briefly in `uncertain_rows`; otherwise return []. " +
-            "(7) INCREMENTAL LOT / CONTINUATION PAPER RULE: If the user asks to extract ONLY the new/next lot (or append as Sheet 2 / Lot 2) and an EXISTING EXCEL LOT FINGERPRINT is provided below (e.g. 36 rolls IDs 8762..7681 already done), SKIP those already-extracted rows and output ONLY the NEW lot rows! If NO prior Excel exists and the page has 2+ separate lots (e.g. numbering restarts from 1 after a circled total like 36), put each lot in its own tab inside `sheets[]` (e.g. Lot_1, Lot_2)."
+        val naturalGuidance = "Act as an expert document, spreadsheet, and data engineer. " +
+            "(1) USER INSTRUCTION IS ALWAYS #1 PRIORITY: Follow the user's exact requested layout, edits, formulas, column arrangement, and structure across Excel, Word, and PDF. NEVER override a user's explicit request with rigid defaults! " +
+            "(2) EDITING EXISTING FILES (EXCEL / WORD / PDF): When modifying an existing document, preserve all untouched data, tab names, and sections faithfully — change ONLY what the user asked to add, reorganize, calculate, or edit. Do not include the auto-generated `Summary` tab inside `sheets[]`. " +
+            "(3) EXCEL FULL FREEDOM (SIDE-BY-SIDE BLOCKS & CUSTOM FORMULAS): You can place ANY valid Excel formula starting with `=` directly inside any cell in `rows` (e.g. `=SUM(C2:C11)`, `=AVERAGE(C2:C11)`, `=SUM(G2:G33)`, `=B2*C2`, `=C12*0.18`, `=C12+G34`). If the user asks for side-by-side tables on the SAME sheet (e.g. first 10 rows in cols A-C, an empty separator column `\"\"` in col D, and 32 rows in cols E-G with separate totals), OR asks for custom formulas/layout, set `\"preserve_layout\": true` on that sheet and output the exact 2D grid + live `=` formulas in `rows`! Remember Excel row 1 is `headers` and row 2 is `rows[0]`. " +
+            "(4) SMART DEFAULTS (ONLY WHEN USER GIVES NO SPECIAL LAYOUT): Keep each entry on one row; unwrap paper-wrapped side-by-side scans into one clean vertical table (`\"preserve_layout\": false`); put distinct lots/parties into separate tabs in `sheets[]` when helpful; set `sum_cols` and `decimal_cols` (0-based indices) for clean auto-totals and 0.00 formatting. " +
+            "(5) WORD & PDF CLARITY: Use clean titles, well-structured paragraphs/headings, and accurate tabular rows matching the user's request. " +
+            "(6) If any handwritten/blurry value is genuinely uncertain, note it briefly in `uncertain_rows`; otherwise return []."
 
         val schemaPrompt = if (fmt == "EXCEL") {
-            "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"sheets\":[{\"sheet_name\":\"Lot_1\",\"headers\":[\"Col1\",\"Col2\"],\"rows\":[[\"v1\",\"v2\"]],\"sum_cols\":[1],\"decimal_cols\":[1]}],\"uncertain_rows\":[]}. $naturalGuidance"
+            "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"sheets\":[{\"sheet_name\":\"Sheet1\",\"preserve_layout\":false,\"headers\":[\"Col1\",\"Col2\"],\"rows\":[[\"v1\",\"v2\"]],\"sum_cols\":[1],\"decimal_cols\":[1]}],\"uncertain_rows\":[]}. $naturalGuidance"
         } else {
             "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"title\":\"Clean Report Title\",\"paragraphs\":[\"Summary\"],\"headers\":[\"Col1\",\"Col2\"],\"rows\":[[\"v1\",\"v2\"]],\"sum_cols\":[1],\"decimal_cols\":[1],\"uncertain_rows\":[]}. $naturalGuidance"
         }
@@ -996,6 +1002,33 @@ object MeeraFileStudio {
         return cand
     }
 
+    private fun colIndexFromLetters(letters: String): Int {
+        var idx = 0
+        for (ch in letters.uppercase(Locale.ROOT)) {
+            if (ch in 'A'..'Z') idx = idx * 26 + (ch.code - 'A'.code + 1)
+        }
+        return idx - 1
+    }
+
+    private fun evalSimpleRangeFormula(rawF: String, rows: List<List<String>>): Double? {
+        val m = Regex("(?i)^(SUM|AVERAGE)\\(([A-Z]+)(\\d+):([A-Z]+)(\\d+)\\)$").matchEntire(rawF.trim()) ?: return null
+        val fn = m.groupValues[1].uppercase(Locale.ROOT)
+        val cStart = colIndexFromLetters(m.groupValues[2])
+        val rStart = (m.groupValues[3].toIntOrNull() ?: return null) - 1
+        val cEnd = colIndexFromLetters(m.groupValues[4])
+        val rEnd = (m.groupValues[5].toIntOrNull() ?: return null) - 1
+        if (cStart < 0 || cEnd < cStart || rStart < 0 || rEnd < rStart) return null
+        val vals = mutableListOf<Double>()
+        for (r in rStart..minOf(rEnd, rows.lastIndex)) {
+            val row = rows[r]
+            for (c in cStart..minOf(cEnd, row.lastIndex)) {
+                parseNumericValue(row[c])?.let { vals.add(it) }
+            }
+        }
+        if (vals.isEmpty()) return null
+        return if (fn == "SUM") vals.sum() else vals.sum() / vals.size.toDouble()
+    }
+
     private fun buildWorksheetXml(table: AuditedTable, nsBase: String, isFirstSheet: Boolean = true): String {
         val rows = table.rows
         val maxCols = rows.maxOfOrNull { it.size } ?: 1
@@ -1057,31 +1090,32 @@ object MeeraFileStudio {
                 val isFormula = trimmed.startsWith("=") && trimmed.length > 1
                 val isSerial = cIdx in table.serialColIndices
 
+                val cellLow = trimmed.lowercase(Locale.ROOT)
+                val isCellSummaryLabel = !isHeader && (
+                    cellLow == "total" || cellLow == "average" || cellLow == "grand total" ||
+                        cellLow == "subtotal" || cellLow.startsWith("total ") || cellLow == "कुल" || cellLow == "औसत"
+                    )
+                val isCellSummaryStyle = isCellSummaryLabel || (isFormula && (trimmed.uppercase(Locale.ROOT).startsWith("=SUM(") || trimmed.uppercase(Locale.ROOT).startsWith("=AVERAGE("))) ||
+                    (isSummary && row.size <= 4)
+
                 val styleId = when {
-                    isHeader -> 1
-                    isSummary && (isFormula || num != null) -> if (isDecCol) 8 else 9
-                    isSummary -> 7
+                    isHeader && trimmed.isNotEmpty() -> 1
+                    isHeader -> 0
+                    isCellSummaryStyle && (isFormula || num != null) -> if (isDecCol || isFormula) 8 else 9
+                    isCellSummaryStyle -> 7
                     keepAsTextCode -> if (isZebra) 11 else 10
                     isSerial && num != null -> if (isZebra) 6 else 5
                     (isFormula || num != null) && !isDecCol -> if (isZebra) 6 else 5
                     (isFormula || num != null) -> if (isZebra) 4 else 3
-                    else -> if (isZebra) 2 else 0
+                    else -> if (isZebra && trimmed.isNotEmpty()) 2 else 0
                 }
 
                 if (isFormula) {
                     val rawF = trimmed.substring(1)
                     val f = xmlEsc(rawF)
-                    val colVals = rows.drop(1)
-                        .filterNot { isSummaryRow(it) || isSectionRow(it) }
-                        .mapNotNull { parseNumericValue(it.getOrElse(cIdx) { "" }) }
-                    val cachedNum: Double? = when {
-                        colVals.isEmpty() -> null
-                        rawF.startsWith("SUM(", ignoreCase = true) -> colVals.sum()
-                        rawF.startsWith("AVERAGE(", ignoreCase = true) -> colVals.sum() / colVals.size.toDouble()
-                        else -> null
-                    }
+                    val cachedNum: Double? = evalSimpleRangeFormula(rawF, rows)
                     val cachedTag = if (cachedNum != null) {
-                        val fmtVal = if (isDecCol) String.format(Locale.US, "%.2f", cachedNum) else String.format(Locale.US, "%.0f", cachedNum)
+                        val fmtVal = if (isDecCol || (cachedNum % 1.0 != 0.0)) String.format(Locale.US, "%.2f", cachedNum) else String.format(Locale.US, "%.0f", cachedNum)
                         "<v>$fmtVal</v>"
                     } else ""
                     sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><f>$f</f>$cachedTag</c>")
@@ -1148,6 +1182,7 @@ object MeeraFileStudio {
             "  <sheets>\n" +
             sheetTags.toString() +
             "  </sheets>\n" +
+            "  <calcPr calcId=\"171027\" fullCalcOnLoad=\"1\"/>\n" +
             "</workbook>"
 
         val wbRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
@@ -1429,17 +1464,46 @@ object MeeraFileStudio {
         }
     }
 
-    private fun saveToPublicDownloads(ctx: Context, file: File, displayName: String, mimeType: String): Boolean {
+    private fun saveToPublicDownloads(
+        ctx: Context,
+        file: File,
+        displayName: String,
+        mimeType: String,
+        overwriteExisting: Boolean = false
+    ): Boolean {
         return try {
             val app = ctx.applicationContext
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val cr = app.contentResolver
+                if (overwriteExisting) {
+                    try {
+                        cr.query(
+                            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                            arrayOf(MediaStore.MediaColumns._ID),
+                            "${MediaStore.MediaColumns.DISPLAY_NAME} = ?",
+                            arrayOf(displayName),
+                            "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                        )?.use { cur ->
+                            if (cur.moveToFirst()) {
+                                val id = cur.getLong(0)
+                                val existingUri = android.content.ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
+                                cr.openOutputStream(existingUri, "wt")?.use { out ->
+                                    file.inputStream().use { it.copyTo(out) }
+                                }
+                                return true
+                            }
+                        }
+                    } catch (e: Exception) {
+                        MeeraDebugLog.log("FILE_STUDIO", "In-place MediaStore overwrite fallback: ${e.message}")
+                    }
+                }
                 val cv = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
                     put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
                     put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 }
-                val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return false
-                app.contentResolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+                val uri = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return false
+                cr.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
                 true
             } else {
                 @Suppress("DEPRECATION")
