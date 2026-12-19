@@ -291,7 +291,8 @@ object MeeraFileVault {
         displayName: String,
         mimeType: String,
         kind: String,
-        preview: String
+        preview: String,
+        replaceItemId: String? = null
     ): SharedFileItem? {
         ensureLoaded(ctx)
         if (!sourceFile.exists()) return null
@@ -299,10 +300,34 @@ object MeeraFileVault {
             val app = ctx.applicationContext
             val ts = System.currentTimeMillis()
             val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(64)
+            val existingList = filesFlow.value.toMutableList()
+            val existingTarget = if (!replaceItemId.isNullOrBlank()) {
+                existingList.firstOrNull { it.id == replaceItemId }
+                    ?: existingList.firstOrNull { it.name.equals(displayName, ignoreCase = true) && it.kind.equals(kind, ignoreCase = true) }
+            } else null
+
             val dest = File(vaultDir(app), "${ts}_$safeName")
             sourceFile.copyTo(dest, overwrite = true)
+
+            if (existingTarget != null) {
+                try {
+                    val prevFile = File(existingTarget.localPath)
+                    if (prevFile.exists()) {
+                        val undoBackup = File(vaultDir(app), "undo_prev_${existingTarget.id}")
+                        prevFile.copyTo(undoBackup, overwrite = true)
+                        prevFile.delete()
+                    }
+                } catch (_: Exception) {}
+                existingList.removeAll { it.id == existingTarget.id }
+                val dupes = existingList.filter { it.name.equals(displayName, ignoreCase = true) && it.kind.equals(kind, ignoreCase = true) }
+                for (d in dupes) {
+                    try { File(d.localPath).delete() } catch (_: Exception) {}
+                    existingList.remove(d)
+                }
+            }
+
             val item = SharedFileItem(
-                id = ts.toString(),
+                id = existingTarget?.id ?: ts.toString(),
                 name = displayName,
                 mimeType = mimeType,
                 kind = kind,
@@ -312,7 +337,7 @@ object MeeraFileVault {
                 timeLabel = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(ts)),
                 extractedPreview = preview
             )
-            val updated = (listOf(item) + filesFlow.value).toMutableList()
+            val updated = (listOf(item) + existingList).toMutableList()
             while (updated.size > MAX_ITEMS) {
                 val old = updated.removeAt(updated.lastIndex)
                 try { File(old.localPath).delete() } catch (_: Exception) {}

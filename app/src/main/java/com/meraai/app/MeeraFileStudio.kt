@@ -28,12 +28,12 @@ import java.util.zip.ZipOutputStream
 object MeeraFileStudio {
     private val http = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .readTimeout(55, TimeUnit.SECONDS)
         .build()
 
     private val hydrogenHttp = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .build()
 
     private data class AuditedTable(
@@ -181,13 +181,14 @@ object MeeraFileStudio {
             val usedModel = planResult.second
 
             MeeraBackgroundMonitor.updateProgress(taskId, 65, "$fmt इंडस्ट्रियल फ़ॉर्मेटिंग व ऑडिट चल रहा है...")
-            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val extRegex = Regex("(?i)\\.(xlsx|xls|pdf|docx|doc|csv)$")
-            val rawBase = fileTitle.ifBlank { aiJson.optString("file_name", "meera_file") }
+            val rawBase = fileTitle.ifBlank { aiJson.optString("file_name", "Meera_File") }
                 .replace(extRegex, "")
-                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .replace(Regex("_?\\d{8}_\\d{6}$"), "")
+                .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+                .replace(Regex("[\\s_]+"), "_")
                 .trim('_', '.')
-                .ifBlank { "meera_file" }
+                .ifBlank { "Meera_File" }
                 .take(44)
 
             val ext = when (fmt) {
@@ -200,19 +201,22 @@ object MeeraFileStudio {
                 instLow.contains("alag file") || instLow.contains("save as") ||
                 instLow.contains("अलग फ़ाइल") || instLow.contains("नई फ़ाइल") || instLow.contains("नई कॉपी")
             val srcBaseClean = sourceItem?.name?.replace(extRegex, "")?.trim().orEmpty()
-            val isInPlaceEdit = sourceItem != null &&
+            var isInPlaceEdit = sourceItem != null &&
                 sourceItem.kind.equals(fmt, true) &&
                 !wantsNewCopy &&
                 (fileTitle.isBlank() || fileTitle.replace(extRegex, "").equals(srcBaseClean, ignoreCase = true))
+            var replaceVaultId: String? = if (isInPlaceEdit) sourceItem?.id else null
 
-            val finalName = if (isInPlaceEdit && sourceItem != null) {
+            MeeraFileVault.ensureLoaded(ctx)
+            var finalName = if (isInPlaceEdit && sourceItem != null) {
                 sourceItem.name
-            } else if (fileTitle.isNotBlank()) {
-                "$rawBase.$ext"
             } else {
-                "${rawBase}_$stamp.$ext"
+                resolveCleanHumanFileName(rawBase, ext, MeeraFileVault.filesFlow.value.map { it.name })
             }
-            val tempFile = File(ctx.applicationContext.cacheDir, "tmp_${System.currentTimeMillis()}_$finalName")
+            val beforeProof = if (isInPlaceEdit && sourceItem != null) {
+                verifyWrittenFileFromDisk(File(sourceItem.localPath), fmt)
+            } else ""
+            val tempFile = File(ctx.applicationContext.cacheDir, "tmp_${System.currentTimeMillis()}_${rawBase}.$ext")
 
             val summaryNote: String
             val auditLog: String
@@ -225,7 +229,7 @@ object MeeraFileStudio {
                         for (sIdx in 0 until sheetsArr.length()) {
                             val sObj = sheetsArr.optJSONObject(sIdx) ?: continue
                             val sName = sObj.optString("sheet_name", "Sheet${sIdx + 1}").ifBlank { "Sheet${sIdx + 1}" }
-                            val sHeaders = parseStringList(sObj.optJSONArray("headers"))
+                            val sHeaders = parseHeaderRow(sObj.optJSONArray("headers"))
                             val sBody = parseRows(sObj.optJSONArray("rows"))
                             val sRaw = if (sHeaders.isNotEmpty() && sBody.firstOrNull()?.map { it.trim().lowercase(Locale.ROOT) } != sHeaders.map { it.trim().lowercase(Locale.ROOT) }) {
                                 listOf(sHeaders) + sBody
@@ -240,7 +244,7 @@ object MeeraFileStudio {
                     }
                     if (sheetSpecs.isEmpty()) {
                         val sheetName = aiJson.optString("sheet_name", "Sheet1").take(28).ifBlank { "Sheet1" }
-                        val aiHeaders = parseStringList(aiJson.optJSONArray("headers"))
+                        val aiHeaders = parseHeaderRow(aiJson.optJSONArray("headers"))
                         val bodyRaw = parseRows(aiJson.optJSONArray("rows"))
                         val rawRows = if (aiHeaders.isNotEmpty() && bodyRaw.firstOrNull()?.map { it.trim().lowercase(Locale.ROOT) } != aiHeaders.map { it.trim().lowercase(Locale.ROOT) }) {
                             listOf(aiHeaders) + bodyRaw
@@ -278,6 +282,11 @@ object MeeraFileStudio {
                         readExistingXlsxSheets(File(targetAppendExcel.localPath))
                     } else emptyList()
                     val activeSpecs = if (existingSpecsForAppend.isNotEmpty()) {
+                        if (targetAppendExcel != null && !wantsNewCopy) {
+                            isInPlaceEdit = true
+                            replaceVaultId = targetAppendExcel.id
+                            finalName = targetAppendExcel.name
+                        }
                         val usedNames = existingSpecsForAppend.map { it.name.lowercase(Locale.ROOT) }.toMutableSet()
                         val renamedNew = newActiveSpecs.mapIndexed { idx, sp ->
                             val baseNm = if (sp.name.lowercase(Locale.ROOT) in usedNames) {
@@ -356,7 +365,19 @@ object MeeraFileStudio {
                 }
             }
 
-            MeeraDebugLog.log("FILE_AUDIT", "$fmt $finalName [$usedModel] -> $auditLog")
+            val afterProof = verifyWrittenFileFromDisk(tempFile, fmt)
+            val diffProof = buildString {
+                append("File=").append(finalName).append(" | Mode=").append(if (isInPlaceEdit) "IN_PLACE_EDIT" else "NEW_FILE")
+                append(" | Model=").append(usedModel)
+                if (beforeProof.isNotBlank()) {
+                    append(" | BEFORE=[").append(beforeProof).append("]")
+                    append(" | AFTER=[").append(afterProof).append("]")
+                    append(" | CHANGED=").append(if (beforeProof == afterProof) "NO_VISIBLE_STRUCTURAL_CHANGE" else "YES")
+                } else {
+                    append(" | SAVED_DISK_VERIFY=[").append(afterProof).append("]")
+                }
+            }
+            MeeraDebugLog.log("FILE_AUDIT", "$fmt $finalName [$usedModel] -> $auditLog | $afterProof")
             MeeraBackgroundMonitor.updateProgress(taskId, 88, "Downloads और Shared Vault में सेव हो रही है...")
             val savedToDownloads = saveToPublicDownloads(ctx, tempFile, finalName, mimeType, overwriteExisting = isInPlaceEdit)
             val registered = MeeraFileVault.registerLocalFile(
@@ -365,7 +386,8 @@ object MeeraFileStudio {
                 displayName = finalName,
                 mimeType = mimeType,
                 kind = fmt,
-                preview = "$summaryNote | $auditLog (${(tempFile.length() / 1024).coerceAtLeast(1)} KB)"
+                preview = "$summaryNote | $auditLog (${(tempFile.length() / 1024).coerceAtLeast(1)} KB)",
+                replaceItemId = replaceVaultId
             )
             try { tempFile.delete() } catch (_: Exception) {}
 
@@ -377,10 +399,12 @@ object MeeraFileStudio {
                 "\n• ⚠️ कन्फ़र्म करें (हैंडराइटिंग डाउट): ${uncertainRows.take(6).joinToString(", ")}"
             } else ""
             val dlNote = if (savedToDownloads) "Downloads/$finalName" else finalName
+            val actionVerb = if (isInPlaceEdit) "अपडेट करके" else "बनाकर"
             val cleanBody = buildString {
                 append("आपकी फ़ाइल ").append(finalName).append(" तैयार है और ").append(dlNote).append(" में सेव हो गई है।\n\n")
                 append(summaryNote).append("।")
                 if (auditLog.isNotBlank()) append("\nऑडिट: ").append(auditLog)
+                if (afterProof.isNotBlank()) append("\nवेरिफ़ाइड: ").append(afterProof)
                 if (doubtCard.isNotBlank()) append(doubtCard)
                 append("\n\nअगर आप चाहें तो इसे सीधे WhatsApp पर भेज दूँ या इसमें कोई बदलाव कर दूँ।")
             }
@@ -389,8 +413,8 @@ object MeeraFileStudio {
             MeeraBackgroundMonitor.completeTask(taskId, true, "100% तैयार — $dlNote", cleanBody)
             ToolExecutionResult(
                 true, "create_or_edit_file",
-                "हो गया! मैंने $summaryNote बनाकर $dlNote में सेव कर दिया है।$doubtSpoken चाहें तो अभी WhatsApp पर भेज दूँ?",
-                "VERIFIED_SUCCESS: Created $fmt file '$dlNote' (vault_id=${registered?.id ?: "none"}, audit=$auditLog, uncertain=${uncertainRows.joinToString("; ")})"
+                "हो गया! मैंने $summaryNote $actionVerb $dlNote में सेव कर दिया है।$doubtSpoken चाहें तो अभी WhatsApp पर भेज दूँ?",
+                "VERIFIED_SUCCESS: Saved $fmt file '$dlNote' (vault_id=${registered?.id ?: "none"}, audit=$auditLog, uncertain=${uncertainRows.joinToString("; ")})\n[PROOF] $diffProof"
             )
         } catch (e: Exception) {
             MeeraDebugLog.log("FILE_STUDIO", "Error: ${e.message}")
@@ -876,11 +900,10 @@ object MeeraFileStudio {
         val apiHost = "generativelanguage." + "googleapis.com"
         val defaultQueue = listOf(
             "gemini-helium",
-            "gemini-flash-lite-latest",
-            "gemini-3.5-flash-lite",
-            "gemini-3.8-flash",
             "gemini-4-hydrogen",
-            "gemini-3.7-flash"
+            "gemini-3.8-flash",
+            "gemini-3.7-flash",
+            "gemini-flash-lite-latest"
         )
         val modelQueue = if (preferredModel.isNotBlank() && !preferredModel.equals("AUTO", true)) {
             (listOf(preferredModel) + defaultQueue).distinct()
@@ -901,10 +924,10 @@ object MeeraFileStudio {
                 while (retryIdx < payloadsToTry.size) {
                     val rawBody = payloadsToTry[retryIdx]
                     retryIdx++
-                    val activeBody = if (model.contains("helium")) {
+                    val activeBody = if (model.contains("helium") || model.contains("hydrogen")) {
                         JSONObject(rawBody.toString()).apply {
                             optJSONObject("generationConfig")?.apply {
-                                remove("temperature")
+                                if (model.contains("helium")) remove("temperature")
                                 put("maxOutputTokens", 32768)
                                 put("thinkingConfig", JSONObject().put("thinkingLevel", "HIGH"))
                             }
@@ -979,6 +1002,183 @@ object MeeraFileStudio {
             if (s.isNotBlank()) out.add(s)
         }
         return out
+    }
+
+    /** Preserves empty separator cells ("") inside headers so side-by-side tables never shift left */
+    private fun parseHeaderRow(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val v = arr.opt(i)
+            val s = if (v == null || v == JSONObject.NULL) "" else v.toString().trim()
+            out.add(s)
+        }
+        return if (out.all { it.isBlank() }) emptyList() else out
+    }
+
+    /** Clean human-readable filenames without machine timestamps (adds _v2/_v3 only on collision) */
+    private fun resolveCleanHumanFileName(base: String, ext: String, existingNames: List<String>): String {
+        val existingSet = existingNames.map { it.lowercase(Locale.ROOT) }.toSet()
+        val first = "$base.$ext"
+        if (first.lowercase(Locale.ROOT) !in existingSet) return first
+        for (v in 2..99) {
+            val cand = "${base}_v$v.$ext"
+            if (cand.lowercase(Locale.ROOT) !in existingSet) return cand
+        }
+        return "${base}_${System.currentTimeMillis() % 10000}.$ext"
+    }
+
+    /** Prefixes modern Excel functions with _xlfn. in OOXML so Excel/Sheets never show #NAME? */
+    private fun normalizeExcelFormula(rawF: String): String {
+        val modernFns = listOf(
+            "XLOOKUP", "XMATCH", "IFS", "SWITCH", "TEXTJOIN",
+            "MAXIFS", "MINIFS", "FILTER", "UNIQUE", "SORT", "SORTBY", "LET", "LAMBDA"
+        )
+        var out = rawF.trim()
+        for (fn in modernFns) {
+            out = Regex("(?i)(?<![A-Z0-9_.])($fn)\\(").replace(out) { m ->
+                "_xlfn.${m.groupValues[1].uppercase(Locale.ROOT)}("
+            }
+        }
+        return out
+    }
+
+    /** Reads back the actual saved file from disk to build a factual, zero-hallucination verification proof */
+    private fun verifyWrittenFileFromDisk(file: File, fmt: String): String {
+        if (!file.exists() || file.length() <= 0L) return "MISSING_OR_EMPTY_FILE"
+        return try {
+            val kb = (file.length() / 1024L).coerceAtLeast(1L)
+            when (fmt.uppercase(Locale.ROOT)) {
+                "EXCEL" -> {
+                    val entries = LinkedHashMap<String, ByteArray>()
+                    java.util.zip.ZipInputStream(file.inputStream().buffered()).use { zis ->
+                        var e = zis.nextEntry
+                        while (e != null) {
+                            val n = e.name
+                            if (!e.isDirectory && (n == "xl/workbook.xml" || n == "xl/sharedStrings.xml" || (n.startsWith("xl/worksheets/sheet") && n.endsWith(".xml")))) {
+                                entries[n] = zis.readBytes()
+                            }
+                            zis.closeEntry()
+                            e = zis.nextEntry
+                        }
+                    }
+                    val sharedStrings = mutableListOf<String>()
+                    entries["xl/sharedStrings.xml"]?.let { bytes ->
+                        val p = android.util.Xml.newPullParser()
+                        p.setInput(java.io.ByteArrayInputStream(bytes), "UTF-8")
+                        var inSi = false
+                        val cur = StringBuilder()
+                        var ev = p.eventType
+                        while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                            when (ev) {
+                                org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                                    if (p.name == "si") { inSi = true; cur.setLength(0) }
+                                    else if (inSi && p.name == "t") cur.append(p.nextText())
+                                }
+                                org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                                    if (p.name == "si") { sharedStrings.add(cur.toString()); inSi = false }
+                                }
+                            }
+                            ev = p.next()
+                        }
+                    }
+                    val sheetNames = mutableListOf<String>()
+                    entries["xl/workbook.xml"]?.let { wbBytes ->
+                        Regex("<sheet\\b[^>]*name=\"([^\"]+)\"").findAll(String(wbBytes, Charsets.UTF_8)).forEach { m ->
+                            sheetNames.add(m.groupValues[1])
+                        }
+                    }
+                    val sheetKeys = entries.keys.filter { it.startsWith("xl/worksheets/sheet") && it.endsWith(".xml") }
+                        .sortedBy { Regex("sheet(\\d+)\\.xml").find(it)?.groupValues?.get(1)?.toIntOrNull() ?: 999 }
+                    val summaries = mutableListOf<String>()
+                    sheetKeys.take(3).forEachIndexed { idx, key ->
+                        val sName = sheetNames.getOrNull(idx) ?: "Sheet${idx + 1}"
+                        val bytes = entries[key] ?: return@forEachIndexed
+                        val p = android.util.Xml.newPullParser()
+                        p.setInput(java.io.ByteArrayInputStream(bytes), "UTF-8")
+                        var rowCount = 0
+                        var curRowNum = 0
+                        var cellRef = ""
+                        var cellType = ""
+                        var inCell = false
+                        var cellVal = ""
+                        var cellFormula = ""
+                        val row1Cells = mutableListOf<String>()
+                        val formulas = mutableListOf<String>()
+                        var ev = p.eventType
+                        while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                            when (ev) {
+                                org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                                    when (p.name) {
+                                        "row" -> {
+                                            rowCount++
+                                            curRowNum = p.getAttributeValue(null, "r")?.toIntOrNull() ?: rowCount
+                                        }
+                                        "c" -> {
+                                            inCell = true
+                                            cellRef = p.getAttributeValue(null, "r").orEmpty()
+                                            cellType = p.getAttributeValue(null, "t").orEmpty()
+                                            cellVal = ""
+                                            cellFormula = ""
+                                        }
+                                        "f" -> if (inCell) cellFormula = p.nextText().trim()
+                                        "v" -> if (inCell) {
+                                            val raw = p.nextText()
+                                            cellVal = if (cellType == "s") sharedStrings.getOrNull(raw.toIntOrNull() ?: -1).orEmpty() else raw
+                                        }
+                                        "t" -> if (inCell && cellType == "inlineStr") cellVal += p.nextText()
+                                    }
+                                }
+                                org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                                    if (p.name == "c" && inCell) {
+                                        if (curRowNum == 1 && row1Cells.size < 12) {
+                                            val disp = if (cellVal.isBlank()) "(blank)" else cellVal.trim().take(20)
+                                            row1Cells.add("$cellRef='$disp'")
+                                        }
+                                        if (cellFormula.isNotBlank() && formulas.size < 8) {
+                                            val vTag = if (cellVal.isNotBlank()) "[$cellVal]" else ""
+                                            formulas.add("$cellRef=$cellFormula$vTag")
+                                        }
+                                        inCell = false
+                                    }
+                                }
+                            }
+                            ev = p.next()
+                        }
+                        val fPart = if (formulas.isNotEmpty()) ", Formulas=${formulas.joinToString(", ")}" else ""
+                        summaries.add("$sName(rows=$rowCount, Row1=[${row1Cells.joinToString(", ")}]$fPart)")
+                    }
+                    "XLSX(${kb}KB, tabs=${sheetKeys.size}): ${summaries.joinToString(" | ")}"
+                }
+                "WORD" -> {
+                    var docXml = ""
+                    java.util.zip.ZipInputStream(file.inputStream().buffered()).use { zis ->
+                        var e = zis.nextEntry
+                        while (e != null) {
+                            if (e.name == "word/document.xml") {
+                                docXml = zis.readBytes().toString(Charsets.UTF_8)
+                                break
+                            }
+                            zis.closeEntry()
+                            e = zis.nextEntry
+                        }
+                    }
+                    val paraCount = Regex("<w:p[ >]").findAll(docXml).count()
+                    val tblCount = Regex("<w:tbl[ >]").findAll(docXml).count()
+                    "DOCX(${kb}KB, paragraphs=$paraCount, tables=$tblCount)"
+                }
+                "PDF" -> {
+                    val bytes = file.readBytes()
+                    val headerOk = bytes.size >= 5 && String(bytes, 0, 5, Charsets.US_ASCII) == "%PDF-"
+                    val txt = String(bytes, Charsets.ISO_8859_1)
+                    val pages = Regex("/Type\\s*/Page\\b").findAll(txt).count().coerceAtLeast(1)
+                    "PDF(${kb}KB, validHeader=$headerOk, pages=$pages)"
+                }
+                else -> "${fmt}(${kb}KB)"
+            }
+        } catch (e: Exception) {
+            "VERIFY_ERR(${e.message?.take(60)})"
+        }
     }
 
     private fun xmlEsc(s: String): String = s
@@ -1125,7 +1325,7 @@ object MeeraFileStudio {
 
                 if (isFormula) {
                     val rawF = trimmed.substring(1)
-                    val f = xmlEsc(rawF)
+                    val f = xmlEsc(normalizeExcelFormula(rawF))
                     val cachedNum: Double? = evalSimpleRangeFormula(rawF, rows)
                     val cachedTag = if (cachedNum != null) {
                         val fmtVal = if (isDecCol || (cachedNum % 1.0 != 0.0)) String.format(Locale.US, "%.2f", cachedNum) else String.format(Locale.US, "%.0f", cachedNum)
@@ -1238,6 +1438,7 @@ object MeeraFileStudio {
             "    <xf numFmtId=\"49\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
             "    <xf numFmtId=\"49\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
             "  </cellXfs>\n" +
+            "  <cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>\n" +
             "</styleSheet>"
 
         ZipOutputStream(FileOutputStream(outFile)).use { zos ->
@@ -1290,7 +1491,7 @@ object MeeraFileStudio {
 
     private fun parseAuditedDocTable(obj: JSONObject?): AuditedTable? {
         if (obj == null) return null
-        val h = parseStringList(obj.optJSONArray("headers"))
+        val h = parseHeaderRow(obj.optJSONArray("headers"))
         val b = parseRows(obj.optJSONArray("rows"))
         val raw = if (h.isNotEmpty() && b.firstOrNull()?.map { it.trim().lowercase(Locale.ROOT) } != h.map { it.trim().lowercase(Locale.ROOT) }) {
             listOf(h) + b

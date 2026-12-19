@@ -1487,7 +1487,12 @@ object MeeraTools {
                         if (!res.rawDataForAi.startsWith("ALREADY_RUNNING")) {
                             val ok = res.rawDataForAi.startsWith("VERIFIED_SUCCESS")
                             val label = "AI File Studio (${fmt.uppercase()})"
-                            MeeraTaskOrchestrator.onTaskUpdate?.invoke(label, ok, res.spokenReply.ifBlank { res.rawDataForAi })
+                            val updatePayload = if (res.rawDataForAi.contains("\n[PROOF]")) {
+                                res.spokenReply.trim() + "\n[PROOF]" + res.rawDataForAi.substringAfter("\n[PROOF]")
+                            } else {
+                                res.spokenReply.ifBlank { res.rawDataForAi }
+                            }
+                            MeeraTaskOrchestrator.onTaskUpdate?.invoke(label, ok, updatePayload)
                         }
                     }, "meera-file-studio-bg").start()
                     ToolExecutionResult(

@@ -144,7 +144,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             val spokenSummary = summary.substringBefore("\n[PROOF]").trim().ifBlank { summary }
             val badge = if (ok) "✅ $title" else "⚠️ $title"
             _ui.update { it.copy(lastToolStatus = badge) }
-            appendChatLog("model", "$badge\n$summary")
+            appendChatLog("model", "$badge\n$spokenSummary")
             synchronized(history) {
                 history.add("model" to "$badge: $spokenSummary")
                 while (history.size > 40) history.removeAt(0)
@@ -163,7 +163,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         dropAudio = false
                         suppressModelReplyUntil = 0L
                         live?.sendClientText(
-                            "[BACKGROUND WORKER RECEIPT: $title | success=$ok | $summary]. Cross-check the [PROOF] trace and final_screen before answering: if success=false or a required step failed/partial, report honestly what happened instead of claiming 100% done. Inform Rahul calmly in 1 short sentence.",
+                            "[BACKGROUND WORKER RECEIPT: $title | success=$ok | $summary]. STRICT HONESTY CHECK: Inspect the [PROOF] details (actual saved Row1 headers, formulas, BEFORE/AFTER diff, or final_screen) before speaking. If success=false, or CHANGED=NO_VISIBLE_STRUCTURAL_CHANGE, or any requested edit does NOT match the verified [PROOF], NEVER pretend it succeeded — tell Rahul honestly what actually got saved. Otherwise confirm cleanly in 1 short sentence using real verified facts from [PROOF].",
                             turnComplete = true
                         )
                         return@launch
