@@ -88,7 +88,7 @@ object MeeraBackgroundMonitor {
     fun startTask(
         title: String,
         category: String,
-        modelUsed: String = "gemini-4-hydrogen",
+        modelUsed: String = "gemini-helium",
         initialStep: String = "प्रारंभ हो रहा है...",
         initialPercent: Int = 5
     ): Long {

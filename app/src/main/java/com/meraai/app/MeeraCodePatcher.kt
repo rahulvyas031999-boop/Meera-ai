@@ -78,9 +78,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 
 val DEFAULT_STUDIO_MODELS = listOf(
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-3.8-flash",
-    "gemini-3.7-flash",
     "gemini-3-flash-preview"
 )
 
@@ -205,6 +205,8 @@ object MeeraCodePatcher {
 
     fun friendlyModelLabel(modelId: String): String {
         return when (modelId.trim()) {
+            "gemini-helium" -> "🎈 Helium"
+            "gemini-4-helium" -> "🎈 4-Helium"
             "gemini-4-hydrogen" -> "🧪 Hydrogen"
             "gemini-3.1-pro-preview" -> "👑 3.1-Pro"
             "gemini-3.8-flash" -> "🚀 3.8-Flash"
@@ -268,7 +270,7 @@ object MeeraCodePatcher {
             .filter { it.isNotBlank() }
             .distinct()
             .take(4)
-            .ifEmpty { listOf("gemini-4-hydrogen") }
+            .ifEmpty { listOf("gemini-helium") }
         val arr = JSONArray()
         clean.forEach { arr.put(it) }
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
@@ -670,7 +672,7 @@ object MeeraCodePatcher {
             allowAutoFallback ->
                 curated
             else ->
-                listOf(curated.firstOrNull() ?: "gemini-4-hydrogen")
+                listOf(curated.firstOrNull() ?: "gemini-helium")
         }
 
         val primaryLabel = friendlyModelLabel(chosenModels.first())
@@ -911,16 +913,19 @@ RULES:
     }
 
     private fun executeSingleModelCall(apiKey: String, modelId: String, reqBody: JSONObject): Triple<Boolean, String, Int> {
-        val client = if (modelId.contains("hydrogen") || modelId.contains("pro")) {
+        val isDeepBrain = modelId.contains("helium") || modelId.contains("hydrogen")
+        val client = if (isDeepBrain || modelId.contains("pro")) {
             hydrogenHttp
         } else {
             http
         }
         return try {
             val bodyCopy = JSONObject(reqBody.toString())
-            if (modelId.contains("hydrogen")) {
-                bodyCopy.optJSONObject("generationConfig")
-                    ?.put("thinkingConfig", JSONObject().put("thinkingLevel", "HIGH"))
+            if (isDeepBrain) {
+                bodyCopy.optJSONObject("generationConfig")?.apply {
+                    if (modelId.contains("helium")) remove("temperature")
+                    put("thinkingConfig", JSONObject().put("thinkingLevel", "HIGH"))
+                }
             }
             val req = Request.Builder()
                 .url("https://generativelanguage.googleapis.com/v1beta/models/$modelId:generateContent")

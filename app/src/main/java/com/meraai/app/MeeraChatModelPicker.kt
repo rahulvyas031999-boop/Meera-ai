@@ -54,6 +54,8 @@ import androidx.compose.ui.window.DialogProperties
 private fun shortModelBadge(modelId: String): String {
     val m = modelId.lowercase()
     return when {
+        "4-helium" in m -> "4-Helium"
+        "helium" in m -> "Helium"
         "hydrogen" in m -> "Hydrogen"
         "3.8-flash-lite-tts" in m -> "3.8 Lite TTS"
         "3.8-flash-tts" in m -> "3.8 HD TTS"

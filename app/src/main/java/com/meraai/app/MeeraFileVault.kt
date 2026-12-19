@@ -709,7 +709,7 @@ object MeeraFileVault {
             }
         }
 
-        for (model in listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-flash-lite-latest")) {
+        for (model in listOf("gemini-helium", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-flash-lite-latest")) {
             try {
                 val (ans, code) = runCall(model, primaryBody)
                 if (!ans.isNullOrBlank()) return ans

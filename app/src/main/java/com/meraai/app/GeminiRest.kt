@@ -92,7 +92,7 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
         for ((idx, m) in sttList.withIndex()) {
             try {
                 val structured = !m.contains("transcribe", ignoreCase = true)
-                val promptText = if (structured) sttPrompt else "Transcribe ONLY clear near-field human speech (Hindi in Devanagari, Hinglish, or English). Preserve names like Meera, Rahul, WhatsApp, Excel, PDF, Termux, Hydrogen accurately. Ignore coughs, silence, or distant background noise."
+                val promptText = if (structured) sttPrompt else "Transcribe ONLY clear near-field human speech (Hindi in Devanagari, Hinglish, or English). Preserve names like Meera, Rahul, WhatsApp, Excel, PDF, Termux, Helium, Hydrogen accurately. Ignore coughs, silence, or distant background noise."
                 val body = JSONObject().put(
                     "contents", JSONArray().put(
                         JSONObject().put("role", "user").put(
@@ -170,6 +170,7 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
         for (m in modelList) {
             val levels = when {
                 isDeep && m == firstModel -> listOf("HIGH", "LOW", null)
+                m.contains("helium") -> listOf("MEDIUM", "LOW", null)
                 m.contains("3.8") || m.contains("3.7") || m.contains("3.6") -> listOf("LOW", null)
                 m.contains("3.1") -> listOf("MINIMAL", null)
                 else -> listOf(null)
@@ -370,7 +371,7 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
                 .put(JSONObject().put("inlineData", JSONObject().put("mimeType", "image/jpeg").put("data", b64Img)))
                 .put(JSONObject().put("text", prompt)))))
         var lastErr: Exception? = null
-        for (vm in listOf("gemini-3.8-flash", "gemini-4-hydrogen", "gemini-flash-lite-latest")) {
+        for (vm in listOf("gemini-helium", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-flash-lite-latest")) {
             try {
                 val resp = http.newCall(request(vm, "generateContent", body)).await().okOrThrow()
                 val out = resp.use { textOf(JSONObject(it.body!!.string())).trim() }

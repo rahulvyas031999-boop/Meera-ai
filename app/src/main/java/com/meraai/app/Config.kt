@@ -13,7 +13,8 @@ object Cfg {
     )
 
     val CHAT_BRAIN_OPTIONS = listOf(
-        "gemini-4-hydrogen" to "🧪 Gemini Hydrogen (Deep Audit & Coding)",
+        "gemini-helium" to "🎈 Gemini Helium (Fast & Smart · #1 Primary)",
+        "gemini-4-hydrogen" to "🧪 Gemini Hydrogen (Backup)",
         "gemini-3.8-flash" to "🚀 Gemini 3.8 Flash (Fast & Smart ~2.3s)",
         "gemini-3.7-flash" to "⚡ Gemini 3.7 Flash (~3.1s)",
         "gemini-flash-lite-latest" to "⚡ Flash-Lite Latest (~1.2s)",
@@ -101,6 +102,7 @@ object Cfg {
 
     val TASK_MODEL_OPTIONS = listOf(
         "AUTO" to "✨ Auto (Smart)",
+        "gemini-helium" to "🎈 Helium",
         "gemini-4-hydrogen" to "🧪 Hydrogen",
         "gemini-3.8-flash" to "🚀 3.8-Flash",
         "gemini-3.7-flash" to "⚡ 3.7-Flash",

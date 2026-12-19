@@ -144,7 +144,7 @@ object MeeraFileStudio {
         }
 
         val prefTaskModel = Prefs(ctx).taskModel
-        val initialModelLabel = if (prefTaskModel != "AUTO") prefTaskModel else if (sourceItems.any { it.kind == "IMAGE" }) "gemini-4-hydrogen" else "gemini-3.8-flash"
+        val initialModelLabel = if (prefTaskModel != "AUTO") prefTaskModel else "gemini-helium"
         val taskId = synchronized(MeeraFileStudio) {
             val runningStudio = MeeraBackgroundMonitor.tasks.value.firstOrNull {
                 it.category == "AI File Studio" &&
@@ -875,6 +875,7 @@ object MeeraFileStudio {
 
         val apiHost = "generativelanguage." + "googleapis.com"
         val defaultQueue = listOf(
+            "gemini-helium",
             "gemini-flash-lite-latest",
             "gemini-3.5-flash-lite",
             "gemini-3.8-flash",
@@ -893,12 +894,22 @@ object MeeraFileStudio {
                     val pct = (20 + idx * 8).coerceAtMost(55)
                     MeeraBackgroundMonitor.updateProgress(taskId, pct, "मॉडल '$model' से फ़ाइल डेटा तैयार हो रहा है...", model)
                 }
-                val client = if (model.contains("hydrogen")) hydrogenHttp else http
+                val isHeliumOrHydrogen = model.contains("helium") || model.contains("hydrogen")
+                val client = if (isHeliumOrHydrogen) hydrogenHttp else http
                 val payloadsToTry = mutableListOf(body)
                 var retryIdx = 0
                 while (retryIdx < payloadsToTry.size) {
-                    val activeBody = payloadsToTry[retryIdx]
+                    val rawBody = payloadsToTry[retryIdx]
                     retryIdx++
+                    val activeBody = if (model.contains("helium")) {
+                        JSONObject(rawBody.toString()).apply {
+                            optJSONObject("generationConfig")?.apply {
+                                remove("temperature")
+                                put("maxOutputTokens", 32768)
+                                put("thinkingConfig", JSONObject().put("thinkingLevel", "HIGH"))
+                            }
+                        }
+                    } else rawBody
                     val req = Request.Builder()
                         .url("https://$apiHost/v1beta/models/$model:generateContent")
                         .header("x-goog-api-key", apiKey)

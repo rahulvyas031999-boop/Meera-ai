@@ -53,7 +53,7 @@ object MeeraAgentFactory {
         onModelSelected: (String) -> Unit
     ): Pair<String, String> {
         for (m in models.distinct()) {
-            val thinkingAttempts = if (useHighThinking && (m.contains("hydrogen") || m.contains("3.8") || m.contains("3.1-pro"))) {
+            val thinkingAttempts = if (useHighThinking && (m.contains("helium") || m.contains("hydrogen") || m.contains("3.8") || m.contains("3.1-pro"))) {
                 listOf(true, false)
             } else {
                 listOf(false)
@@ -123,13 +123,13 @@ object MeeraAgentFactory {
         val taskId = MeeraBackgroundMonitor.startTask(
             title = "Code: ${taskDetails.take(45)}",
             category = "Hydrogen Coding Engine",
-            modelUsed = "gemini-4-hydrogen",
+            modelUsed = "gemini-helium",
             initialStep = "कोडिंग आवश्यकताएँ और आर्किटेक्चर समझ रही हूँ...",
             initialPercent = 15
         )
 
         val codingSystemPrompt = """
-You are a Principal Software Architect and Staff Engineer powered by Gemini Hydrogen.
+You are a Principal Software Architect and Staff Engineer powered by Gemini Helium.
 Target Environment: $targetPlatform
 
 CRITICAL ENGINEERING RULES:
@@ -138,13 +138,13 @@ CRITICAL ENGINEERING RULES:
 3. OUTPUT FORMAT: Provide clean Markdown code blocks.
 """.trimIndent()
 
-        MeeraBackgroundMonitor.updateProgress(taskId, 40, "Gemini Hydrogen से हाई-रीजनिंग कोड तैयार हो रहा है...")
+        MeeraBackgroundMonitor.updateProgress(taskId, 40, "Gemini Helium से हाई-रीजनिंग कोड तैयार हो रहा है...")
 
         val chosen = prefs.taskModel
         val priorityModels = if (chosen != "AUTO") {
-            (listOf(chosen) + listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash")).distinct()
+            (listOf(chosen) + listOf("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash")).distinct()
         } else {
-            listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash")
+            listOf("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash")
         }
         var (codeOutput, usedModel) = callReasoningBrain(
             key = key,
@@ -200,7 +200,7 @@ CRITICAL ENGINEERING RULES:
 
         lastError = ""
         val roleName = profession.trim().ifBlank { "Domain Specialist" }
-        val taskId = MeeraBackgroundMonitor.startTask("Agent: $roleName", "Custom Sub-Agent", "gemini-4-hydrogen", "'$roleName' एजेंट तैयार हो रहा है...", 15)
+        val taskId = MeeraBackgroundMonitor.startTask("Agent: $roleName", "Custom Sub-Agent", "gemini-helium", "'$roleName' एजेंट तैयार हो रहा है...", 15)
 
         val modeLow = deliveryMode.lowercase().trim()
         val isPerformance = modeLow == "speak" || modeLow == "perform" ||
@@ -209,7 +209,7 @@ CRITICAL ENGINEERING RULES:
         val systemPrompt = "You are an expert $roleName. Execute the request completely without truncation."
         val (generatedOutput, usedModel) = callReasoningBrain(
             key = key,
-            models = (if (prefs.taskModel != "AUTO") listOf(prefs.taskModel, "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash") else listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash")).distinct(),
+            models = (if (prefs.taskModel != "AUTO") listOf(prefs.taskModel, "gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash") else listOf("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.7-flash")).distinct(),
             systemPrompt = systemPrompt,
             userPrompt = taskDetails,
             temperature = 0.3,
@@ -232,10 +232,10 @@ CRITICAL ENGINEERING RULES:
         val key = prefs.getTaskApiKey()
         if (key.isBlank()) return ToolExecutionResult(true, "ask_hydrogen", "पहले API Key डालनी होगी।", "ERROR")
         lastError = ""
-        val taskId = MeeraBackgroundMonitor.startTask("Hydrogen: ${request.take(40)}", "Hydrogen Direct", "gemini-4-hydrogen", "हाइड्रोजन सोच रहा है...", 20)
+        val taskId = MeeraBackgroundMonitor.startTask("Helium: ${request.take(40)}", "Hydrogen Direct", "gemini-helium", "हीलियम सोच रहा है...", 20)
         val (answer, usedModel) = callReasoningBrain(
-            key = key, models = listOf("gemini-4-hydrogen", "gemini-3.8-flash"),
-            systemPrompt = "You are Gemini Hydrogen.", userPrompt = request, temperature = 0.7, useHighThinking = false
+            key = key, models = listOf("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash"),
+            systemPrompt = "You are Gemini Helium.", userPrompt = request, temperature = 0.7, useHighThinking = false
         ) { }
         if (answer.isBlank()) {
             MeeraBackgroundMonitor.completeTask(taskId, false, "हाइड्रोजन विफल")
