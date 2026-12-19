@@ -1253,8 +1253,12 @@ RULES:
         val app = ctx.applicationContext
         val vaultToken = MeeraTokenVault.getToken(ctx)
         val runnableScript = if (script.contains("getpass") || script.contains("input(")) {
-            if (vaultToken.isBlank()) {
-                val msg = "इस स्क्रिप्ट में getpass/input() है और Vault में GitHub Token सेव नहीं है। पहले ऊपर '🔑 Token' से टोकन सेव करें।"
+            val prefsNow = Prefs(app)
+            val geminiKey = prefsNow.apiKey.trim().ifBlank { prefsNow.getTaskApiKey().trim() }
+            val scriptLow = script.lowercase()
+            val asksGithub = scriptLow.contains("github") || scriptLow.contains("git clone") || scriptLow.contains("git push")
+            if (asksGithub && vaultToken.isBlank()) {
+                val msg = "इस स्क्रिप्ट में GitHub Token चाहिए और Vault में टोकन सेव नहीं है। पहले ऊपर '🔑 Token' से टोकन सेव करें।"
                 recordStudioError(app, "Python / Termux Tab", "Missing GitHub Token in Vault", msg, script.take(2500))
                 state.value = state.value.copy(
                     statusText = "⚠️ $msg",
@@ -1262,9 +1266,35 @@ RULES:
                 )
                 return
             }
-            "import getpass\ngetpass.getpass = lambda *a, **k: '$vaultToken'\ninput = lambda *a, **k: '$vaultToken'\n" + script
+            val safeGh = vaultToken.replace("\\", "\\\\").replace("'", "\\'")
+            val safeGem = geminiKey.replace("\\", "\\\\").replace("'", "\\'")
+            val envHeader = buildString {
+                append("import os as _meera_os, getpass as _meera_gp\n")
+                if (safeGem.isNotBlank()) {
+                    append("_meera_os.environ['GEMINI_API_KEY'] = '$safeGem'\n")
+                    append("_meera_os.environ['MEERA_GEMINI_API_KEY'] = '$safeGem'\n")
+                }
+                if (safeGh.isNotBlank()) {
+                    append("_meera_os.environ['GITHUB_TOKEN'] = '$safeGh'\n")
+                }
+                append("def _meera_smart_prompt(*a, **k):\n")
+                append("    _p = (str(a[0]) if a else str(k.get('prompt', ''))).lower()\n")
+                append("    if ('$safeGem') and ('gemini' in _p or 'api key' in _p or 'aiza' in _p) and ('github' not in _p):\n")
+                append("        return '$safeGem'\n")
+                append("    return '$safeGh' if '$safeGh' else '$safeGem'\n")
+                append("_meera_gp.getpass = _meera_smart_prompt\n")
+                append("input = _meera_smart_prompt\n")
+            }
+            envHeader + script
         } else {
-            script
+            val prefsNow = Prefs(app)
+            val geminiKey = prefsNow.apiKey.trim().ifBlank { prefsNow.getTaskApiKey().trim() }
+            val safeGem = geminiKey.replace("\\", "\\\\").replace("'", "\\'")
+            if (safeGem.isNotBlank()) {
+                "import os as _meera_os\n_meera_os.environ['GEMINI_API_KEY'] = '$safeGem'\n_meera_os.environ['MEERA_GEMINI_API_KEY'] = '$safeGem'\n" + script
+            } else {
+                script
+            }
         }
 
         val bgId = MeeraBackgroundMonitor.startTask("Python Runner", "Termux", "Python3", "स्क्रिप्ट चलाई जा रही है...", 20)
