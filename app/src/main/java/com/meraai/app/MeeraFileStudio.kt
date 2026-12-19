@@ -183,6 +183,20 @@ object MeeraFileStudio {
         }
 
         return try {
+            if (MeeraPythonDocEngine.shouldUseProEngine(fmt, instruction, sourceItems)) {
+                val proResult = MeeraPythonDocEngine.tryExecuteProJob(
+                    ctx = ctx,
+                    apiKey = apiKey,
+                    fmt = fmt,
+                    instruction = instruction,
+                    fileTitle = fileTitle,
+                    sourceItems = sourceItems,
+                    preferredModel = prefTaskModel,
+                    taskId = taskId
+                )
+                if (proResult != null) return proResult
+                MeeraBackgroundMonitor.updateProgress(taskId, 20, "नेटिव File Studio इंजन पर शिफ्ट हो रहा है...", initialModelLabel)
+            }
             val planResult = requestStructuredFilePlan(ctx, apiKey, fmt, instruction, sourceItem, prefTaskModel, taskId, sourceItems)
             val aiJson = planResult?.first
                 ?: run {
@@ -1074,7 +1088,7 @@ object MeeraFileStudio {
     }
 
     /** Clean human-readable filenames without machine timestamps (adds _v2/_v3 only on collision) */
-    private fun resolveCleanHumanFileName(base: String, ext: String, existingNames: List<String>): String {
+    internal fun resolveCleanHumanFileName(base: String, ext: String, existingNames: List<String>): String {
         val existingSet = existingNames.map { it.lowercase(Locale.ROOT) }.toSet()
         val first = "$base.$ext"
         if (first.lowercase(Locale.ROOT) !in existingSet) return first
@@ -1101,7 +1115,7 @@ object MeeraFileStudio {
     }
 
     /** Reads back the actual saved file from disk to build a factual, zero-hallucination verification proof */
-    private fun verifyWrittenFileFromDisk(file: File, fmt: String): String {
+    internal fun verifyWrittenFileFromDisk(file: File, fmt: String): String {
         if (!file.exists() || file.length() <= 0L) return "MISSING_OR_EMPTY_FILE"
         return try {
             val kb = (file.length() / 1024L).coerceAtLeast(1L)
@@ -2498,7 +2512,7 @@ object MeeraFileStudio {
         }
     }
 
-    private fun saveToPublicDownloads(
+    internal fun saveToPublicDownloads(
         ctx: Context,
         file: File,
         displayName: String,
