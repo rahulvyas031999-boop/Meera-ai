@@ -46,9 +46,24 @@ object MeeraFileStudio {
         val decimalColIndices: Set<Int> = numericColIndices
     )
 
+    private data class CellStyleOverride(
+        val range: String,
+        val fillHex: String = "",
+        val fontHex: String = "",
+        val bold: Boolean? = null,
+        val align: String = "",
+        val numFmt: String = ""
+    )
+
     private data class ExcelSheetSpec(
         val name: String,
-        val table: AuditedTable
+        val table: AuditedTable,
+        val mergedCells: List<String> = emptyList(),
+        val freezePane: String = "A2",
+        val headerFillHex: String = "FF1F2937",
+        val currencyCols: Set<Int> = emptySet(),
+        val percentCols: Set<Int> = emptySet(),
+        val cellStyles: List<CellStyleOverride> = emptyList()
     )
 
     fun createOrEditFile(
@@ -237,9 +252,15 @@ object MeeraFileStudio {
                             if (sRaw.isEmpty()) continue
                             val sSum = parseIntSet(sObj.optJSONArray("sum_cols"))
                             val sDec = parseIntSet(sObj.optJSONArray("decimal_cols"))
-                            val sPreserve = sObj.optBoolean("preserve_layout", false) || aiJson.optBoolean("preserve_layout", false)
-                            val auditedTab = auditAndNormalizeTable(sRaw, forExcel = true, aiSumCols = sSum, aiDecimalCols = sDec, preserveLayout = sPreserve)
-                            sheetSpecs.add(ExcelSheetSpec(sName, auditedTab))
+                            val sCurr = parseIntSet(sObj.optJSONArray("currency_cols"))
+                            val sPct = parseIntSet(sObj.optJSONArray("percent_cols"))
+                            val sMerged = parseStringList(sObj.optJSONArray("merged_cells"))
+                            val sFreeze = sObj.optString("freeze_pane", aiJson.optString("freeze_pane", "A2")).trim().ifBlank { "A2" }
+                            val sHeaderFill = normalizeArgbHex(sObj.optString("header_fill", aiJson.optString("header_fill", "")), "FF1F2937")
+                            val sCellStyles = parseCellStyleOverrides(sObj.optJSONArray("cell_styles") ?: aiJson.optJSONArray("cell_styles"))
+                            val sPreserve = sObj.optBoolean("preserve_layout", false) || aiJson.optBoolean("preserve_layout", false) || sMerged.isNotEmpty()
+                            val auditedTab = auditAndNormalizeTable(sRaw, forExcel = true, aiSumCols = sSum, aiDecimalCols = sDec + sCurr, preserveLayout = sPreserve)
+                            sheetSpecs.add(ExcelSheetSpec(sName, auditedTab, sMerged, sFreeze, sHeaderFill, sCurr, sPct, sCellStyles))
                         }
                     }
                     if (sheetSpecs.isEmpty()) {
@@ -252,9 +273,15 @@ object MeeraFileStudio {
                         if (rawRows.isEmpty()) throw IllegalStateException("Excel के लिए कोई डेटा रो नहीं मिली")
                         val aiSumCols = parseIntSet(aiJson.optJSONArray("sum_cols"))
                         val aiDecCols = parseIntSet(aiJson.optJSONArray("decimal_cols"))
-                        val preserveLay = aiJson.optBoolean("preserve_layout", false)
-                        val audited = auditAndNormalizeTable(rawRows, forExcel = true, aiSumCols = aiSumCols, aiDecimalCols = aiDecCols, preserveLayout = preserveLay)
-                        sheetSpecs.add(ExcelSheetSpec(sheetName, audited))
+                        val aiCurrCols = parseIntSet(aiJson.optJSONArray("currency_cols"))
+                        val aiPctCols = parseIntSet(aiJson.optJSONArray("percent_cols"))
+                        val aiMerged = parseStringList(aiJson.optJSONArray("merged_cells"))
+                        val aiFreeze = aiJson.optString("freeze_pane", "A2").trim().ifBlank { "A2" }
+                        val aiHeaderFill = normalizeArgbHex(aiJson.optString("header_fill", ""), "FF1F2937")
+                        val aiCellStyles = parseCellStyleOverrides(aiJson.optJSONArray("cell_styles"))
+                        val preserveLay = aiJson.optBoolean("preserve_layout", false) || aiMerged.isNotEmpty()
+                        val audited = auditAndNormalizeTable(rawRows, forExcel = true, aiSumCols = aiSumCols, aiDecimalCols = aiDecCols + aiCurrCols, preserveLayout = preserveLay)
+                        sheetSpecs.add(ExcelSheetSpec(sheetName, audited, aiMerged, aiFreeze, aiHeaderFill, aiCurrCols, aiPctCols, aiCellStyles))
                     }
                     // Strip any stale AI-copied Summary tab before regenerating a fresh Summary
                     val nonSummarySpecs = sheetSpecs.filterNot { sp ->
@@ -338,12 +365,14 @@ object MeeraFileStudio {
                 "PDF" -> {
                     val title = aiJson.optString("title", rawBase).ifBlank { rawBase }
                     val subtitle = aiJson.optString("subtitle", "").trim()
+                    val themeHex = normalizeRgbHex(aiJson.optString("theme_color", ""), "1E3A8A")
+                    val orientation = aiJson.optString("orientation", "auto").trim().lowercase(Locale.ROOT)
                     val sections = parseRichDocSections(aiJson)
                     val tableCount = sections.count { it.table != null }
                     val totalRows = sections.sumOf { it.table?.dataRowCount ?: 0 }
-                    buildPdfFile(tempFile, title, subtitle, sections)
+                    buildPdfFile(tempFile, title, subtitle, sections, themeHex, orientation)
                     mimeType = "application/pdf"
-                    auditLog = "PDF sections=${sections.size}, tables=$tableCount, rows=$totalRows"
+                    auditLog = "PDF sections=${sections.size}, tables=$tableCount, rows=$totalRows, orient=$orientation"
                     val detailInfo = when {
                         tableCount > 1 -> " (${sections.size} सेक्शन, $tableCount टेबल्स, $totalRows डेटा रो)"
                         tableCount == 1 -> " ($totalRows डेटा रो, ग्रिड टेबल)"
@@ -354,12 +383,14 @@ object MeeraFileStudio {
                 else -> {
                     val title = aiJson.optString("title", rawBase).ifBlank { rawBase }
                     val subtitle = aiJson.optString("subtitle", "").trim()
+                    val themeHex = normalizeRgbHex(aiJson.optString("theme_color", ""), "1E3A8A")
+                    val orientation = aiJson.optString("orientation", "auto").trim().lowercase(Locale.ROOT)
                     val sections = parseRichDocSections(aiJson)
                     val tableCount = sections.count { it.table != null }
                     val totalRows = sections.sumOf { it.table?.dataRowCount ?: 0 }
-                    buildDocxFile(tempFile, title, subtitle, sections)
+                    buildDocxFile(tempFile, title, subtitle, sections, themeHex, orientation)
                     mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    auditLog = "DOCX sections=${sections.size}, tables=$tableCount, rows=$totalRows"
+                    auditLog = "DOCX sections=${sections.size}, tables=$tableCount, rows=$totalRows, orient=$orientation"
                     val detailInfo = if (tableCount > 0) " (${sections.size} सेक्शन, $tableCount बॉर्डर टेबल)" else " (${sections.size} सेक्शन)"
                     summaryNote = "प्रोफ़ेशनल Word डॉक्यूमेंट '$title'$detailInfo"
                 }
@@ -504,9 +535,13 @@ object MeeraFileStudio {
                 p.setInput(java.io.ByteArrayInputStream(bytes), "UTF-8")
                 val rows = mutableListOf<List<String>>()
                 var curRow = mutableListOf<String>()
+                var cellRef = ""
                 var cellType = ""
                 var inCell = false
                 var cellVal = ""
+                var cellFormula = ""
+                var hasAnyFormula = false
+                var hasBlankSepCol = false
                 var ev = p.eventType
                 while (ev != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
                     when (ev) {
@@ -515,9 +550,12 @@ object MeeraFileStudio {
                                 "row" -> curRow = mutableListOf()
                                 "c" -> {
                                     inCell = true
+                                    cellRef = p.getAttributeValue(null, "r").orEmpty()
                                     cellType = p.getAttributeValue(null, "t").orEmpty()
                                     cellVal = ""
+                                    cellFormula = ""
                                 }
+                                "f" -> if (inCell) cellFormula = p.nextText().trim()
                                 "v" -> if (inCell) {
                                     val raw = p.nextText()
                                     cellVal = if (cellType == "s") sharedStrings.getOrNull(raw.toIntOrNull() ?: -1).orEmpty() else raw
@@ -529,10 +567,29 @@ object MeeraFileStudio {
                         }
                         org.xmlpull.v1.XmlPullParser.END_TAG -> {
                             when (p.name) {
-                                "c" -> { if (inCell) { curRow.add(cellVal.trim()); inCell = false } }
+                                "c" -> {
+                                    if (inCell) {
+                                        val finalVal = if (cellFormula.isNotBlank()) {
+                                            hasAnyFormula = true
+                                            "=" + cellFormula.removePrefix("_xlfn.")
+                                        } else cellVal.trim()
+                                        val colLetters = cellRef.takeWhile { it.isLetter() }
+                                        val colIdx = if (colLetters.isNotEmpty()) colIndexFromLetters(colLetters) else -1
+                                        if (colIdx >= 0) {
+                                            while (curRow.size < colIdx) curRow.add("")
+                                            if (colIdx == curRow.size) curRow.add(finalVal) else curRow[colIdx] = finalVal
+                                        } else {
+                                            curRow.add(finalVal)
+                                        }
+                                        inCell = false
+                                    }
+                                }
                                 "row" -> {
-                                    if (curRow.any { it.isNotBlank() } && !isSummaryRow(curRow)) {
-                                        rows.add(curRow.toList())
+                                    if (curRow.any { it.isNotBlank() }) {
+                                        if (rows.isEmpty() && curRow.any { it.isBlank() }) hasBlankSepCol = true
+                                        if (hasAnyFormula || hasBlankSepCol || !isSummaryRow(curRow)) {
+                                            rows.add(curRow.toList())
+                                        }
                                     }
                                 }
                             }
@@ -541,7 +598,7 @@ object MeeraFileStudio {
                     ev = p.next()
                 }
                 if (rows.size >= 2) {
-                    val audited = auditAndNormalizeTable(rows, forExcel = true)
+                    val audited = auditAndNormalizeTable(rows, forExcel = true, preserveLayout = hasAnyFormula || hasBlankSepCol)
                     out.add(ExcelSheetSpec(sName, audited))
                 }
             }
@@ -818,9 +875,9 @@ object MeeraFileStudio {
         val naturalGuidance = "Act as an expert document, spreadsheet, and data engineer. " +
             "(1) USER INSTRUCTION IS ALWAYS #1 PRIORITY: Follow the user's exact requested layout, edits, formulas, column arrangement, and structure across Excel, Word, and PDF. NEVER override a user's explicit request with rigid defaults! " +
             "(2) EDITING EXISTING FILES (EXCEL / WORD / PDF): When modifying an existing document, preserve all untouched data, tab names, and sections faithfully — change ONLY what the user asked to add, reorganize, calculate, or edit. Do not include the auto-generated `Summary` tab inside `sheets[]`. " +
-            "(3) EXCEL FULL FREEDOM (SIDE-BY-SIDE BLOCKS & CUSTOM FORMULAS): You can place ANY valid Excel formula starting with `=` directly inside any cell in `rows` (e.g. `=SUM(C2:C11)`, `=AVERAGE(C2:C11)`, `=SUM(G2:G33)`, `=B2*C2`, `=C12*0.18`, `=C12+G34`). If the user asks for side-by-side tables on the SAME sheet (e.g. first 10 rows in cols A-C, an empty separator column `\"\"` in col D, and 32 rows in cols E-G with separate totals), OR asks for custom formulas/layout, set `\"preserve_layout\": true` on that sheet and output the exact 2D grid + live `=` formulas in `rows`! Remember Excel row 1 is `headers` and row 2 is `rows[0]`. " +
+            "(3) EXCEL FULL FREEDOM (SIDE-BY-SIDE BLOCKS, CUSTOM STYLING & ALL FORMULAS): You can place ANY Excel formula starting with `=` in any cell of `rows` — including `SUM`, `AVERAGE`, `COUNT`, `MIN`, `MAX`, `IF`, `SUMIF`, `COUNTIF`, `VLOOKUP`, `XLOOKUP`, `ROUND`, and arithmetic (`=B2*C2`, `=C34*0.18`, `=C34+G34`). For side-by-side tables (e.g. cols A-C, blank `\"\"` in col D, cols E-G) or custom formulas/layout, set `\"preserve_layout\": true` and include `\"\"` in BOTH `headers` and `rows` at the separator column! Optional styling keys per sheet (omit if not needed): `merged_cells` (e.g. `[\"A1:C1\",\"E1:G1\"]`), `freeze_pane` (`\"A2\"`, `\"A3\"`, or `\"none\"`), `header_fill` (hex like `\"#1F2937\"`), `currency_cols` (0-based ₹ cols), `percent_cols` (0-based % cols), and `cell_styles` (`[{\"range\":\"A1:G1\",\"fill\":\"#1F2937\",\"font_color\":\"#FFFFFF\",\"bold\":true,\"align\":\"center\"}]`). Remember Excel row 1 is `headers` and row 2 is `rows[0]`. " +
             "(4) SMART DEFAULTS (ONLY WHEN USER GIVES NO SPECIAL LAYOUT): Keep each entry on one row; unwrap paper-wrapped side-by-side scans into one clean vertical table (`\"preserve_layout\": false`); put distinct lots/parties into separate tabs in `sheets[]` when helpful; set `sum_cols` and `decimal_cols` (0-based indices) for clean auto-totals and 0.00 formatting. " +
-            "(5) WORD & PDF FULL FREEDOM: Structure any letter, resume, invoice, report, or edited document freely using `subtitle` (optional) and `sections[]` — each section can include `heading`, `subheading`, `paragraphs[]`, `bullets[]`, `key_values` (array of [label, value] pairs), and/or a styled `table` (`{\"headers\":[...],\"rows\":[...],\"sum_cols\":[...],\"decimal_cols\":[...],\"preserve_layout\":false}`). You can include 0, 1, or multiple tables across sections, and Word will render real bordered tables. When editing an existing Word/PDF file, keep all untouched sections intact and change ONLY what the user requested! " +
+            "(5) WORD & PDF FULL FREEDOM: Structure any letter, resume, invoice, report, or edited document freely using `subtitle`, optional `theme_color` (hex like `\"#1E3A8A\"` or `\"#0F766E\"`), optional `orientation` (`\"auto\"`|`\"portrait\"`|`\"landscape\"`), and `sections[]` — each section can include `heading`, `subheading`, `paragraphs[]`, `bullets[]`, `key_values` (array of [label, value] pairs), and/or a styled `table` (`{\"headers\":[...],\"rows\":[...],\"sum_cols\":[...],\"decimal_cols\":[...],\"preserve_layout\":false}`). You can include 0, 1, or multiple tables across sections, and Word will render real bordered tables. When editing an existing Word/PDF file, keep all untouched sections intact and change ONLY what the user requested! " +
             "(6) If any handwritten/blurry value is genuinely uncertain, note it briefly in `uncertain_rows`; otherwise return []."
 
         val schemaPrompt = if (fmt == "EXCEL") {
@@ -1223,26 +1280,471 @@ object MeeraFileStudio {
         return idx - 1
     }
 
-    private fun evalSimpleRangeFormula(rawF: String, rows: List<List<String>>): Double? {
-        val m = Regex("(?i)^(SUM|AVERAGE)\\(([A-Z]+)(\\d+):([A-Z]+)(\\d+)\\)$").matchEntire(rawF.trim()) ?: return null
-        val fn = m.groupValues[1].uppercase(Locale.ROOT)
-        val cStart = colIndexFromLetters(m.groupValues[2])
-        val rStart = (m.groupValues[3].toIntOrNull() ?: return null) - 1
-        val cEnd = colIndexFromLetters(m.groupValues[4])
-        val rEnd = (m.groupValues[5].toIntOrNull() ?: return null) - 1
-        if (cStart < 0 || cEnd < cStart || rStart < 0 || rEnd < rStart) return null
-        val vals = mutableListOf<Double>()
-        for (r in rStart..minOf(rEnd, rows.lastIndex)) {
-            val row = rows[r]
-            for (c in cStart..minOf(cEnd, row.lastIndex)) {
-                parseNumericValue(row[c])?.let { vals.add(it) }
-            }
+    private fun normalizeRgbHex(raw: String, fallback: String): String {
+        val clean = raw.trim().removePrefix("#").uppercase(Locale.ROOT)
+        return when {
+            clean.length == 6 && clean.all { it in '0'..'9' || it in 'A'..'F' } -> clean
+            clean.length == 8 && clean.all { it in '0'..'9' || it in 'A'..'F' } -> clean.substring(2)
+            else -> fallback
         }
-        if (vals.isEmpty()) return null
-        return if (fn == "SUM") vals.sum() else vals.sum() / vals.size.toDouble()
     }
 
-    private fun buildWorksheetXml(table: AuditedTable, nsBase: String, isFirstSheet: Boolean = true): String {
+    private fun normalizeArgbHex(raw: String, fallback: String): String {
+        val clean = raw.trim().removePrefix("#").uppercase(Locale.ROOT)
+        return when {
+            clean.length == 8 && clean.all { it in '0'..'9' || it in 'A'..'F' } -> clean
+            clean.length == 6 && clean.all { it in '0'..'9' || it in 'A'..'F' } -> "FF$clean"
+            else -> fallback
+        }
+    }
+
+    private fun parseCellStyleOverrides(arr: JSONArray?): List<CellStyleOverride> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<CellStyleOverride>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val rng = o.optString("range", o.optString("cell", "")).trim().uppercase(Locale.ROOT)
+            if (rng.isBlank()) continue
+            val fill = o.optString("fill", o.optString("bg", "")).trim()
+            val fontC = o.optString("font_color", o.optString("color", "")).trim()
+            val boldVal = if (o.has("bold")) o.optBoolean("bold") else null
+            val align = o.optString("align", "").trim().lowercase(Locale.ROOT)
+            val numFmt = o.optString("num_fmt", o.optString("format", "")).trim().lowercase(Locale.ROOT)
+            out.add(CellStyleOverride(rng, fill, fontC, boldVal, align, numFmt))
+        }
+        return out
+    }
+
+    private fun cellMatchesRange(r0: Int, c0: Int, rangeSpec: String): Boolean {
+        val clean = rangeSpec.trim().uppercase(Locale.ROOT).replace("$", "")
+        val parts = clean.split(":")
+        val m1 = Regex("^([A-Z]+)(\\d+)$").matchEntire(parts[0]) ?: return false
+        val c1 = colIndexFromLetters(m1.groupValues[1])
+        val r1 = (m1.groupValues[2].toIntOrNull() ?: return false) - 1
+        if (parts.size == 1) return r0 == r1 && c0 == c1
+        val m2 = Regex("^([A-Z]+)(\\d+)$").matchEntire(parts[1]) ?: return false
+        val c2 = colIndexFromLetters(m2.groupValues[1])
+        val r2 = (m2.groupValues[2].toIntOrNull() ?: return false) - 1
+        return r0 in minOf(r1, r2)..maxOf(r1, r2) && c0 in minOf(c1, c2)..maxOf(c1, c2)
+    }
+
+    /** Dynamic OOXML Stylesheet Builder supporting core styles + currency (₹) + percent (%) + arbitrary hex fills/fonts/alignments */
+    private class XlsxStyleBuilder {
+        private val fonts = mutableListOf(
+            "<font><sz val=\"10.5\"/><color rgb=\"FF1F2937\"/><name val=\"Arial\"/></font>",
+            "<font><b/><sz val=\"10.5\"/><color rgb=\"FFFFFFFF\"/><name val=\"Arial\"/></font>",
+            "<font><b/><sz val=\"10.5\"/><color rgb=\"FF111827\"/><name val=\"Arial\"/></font>"
+        )
+        private val fontMap = HashMap<String, Int>()
+        private val fills = mutableListOf(
+            "<fill><patternFill patternType=\"none\"/></fill>",
+            "<fill><patternFill patternType=\"gray125\"/></fill>",
+            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1F2937\"/><bgColor indexed=\"64\"/></patternFill></fill>",
+            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF9FAFB\"/><bgColor indexed=\"64\"/></patternFill></fill>",
+            "<fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF1F5F9\"/><bgColor indexed=\"64\"/></patternFill></fill>"
+        )
+        private val fillMap = HashMap<String, Int>()
+        private val xfs = mutableListOf(
+            "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\"/></xf>",
+            "<xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf>",
+            "<xf numFmtId=\"0\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\"/></xf>",
+            "<xf numFmtId=\"2\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"2\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"1\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"1\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"0\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"2\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"1\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"49\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"49\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"164\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"164\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"164\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"10\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"10\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>",
+            "<xf numFmtId=\"10\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>"
+        )
+        private val xfMap = HashMap<String, Int>()
+
+        init {
+            fontMap["false:FF1F2937"] = 0
+            fontMap["true:FFFFFFFF"] = 1
+            fontMap["true:FF111827"] = 2
+            fillMap["FF1F2937"] = 2
+            fillMap["FFF9FAFB"] = 3
+            fillMap["FFF1F5F9"] = 4
+        }
+
+        private fun getOrAddFont(bold: Boolean, argb: String): Int {
+            val k = "$bold:$argb"
+            return fontMap.getOrPut(k) {
+                val bTag = if (bold) "<b/>" else ""
+                fonts.add("<font>$bTag<sz val=\"10.5\"/><color rgb=\"$argb\"/><name val=\"Arial\"/></font>")
+                fonts.lastIndex
+            }
+        }
+
+        private fun getOrAddFill(argb: String): Int {
+            if (argb.isBlank()) return 0
+            return fillMap.getOrPut(argb) {
+                fills.add("<fill><patternFill patternType=\"solid\"><fgColor rgb=\"$argb\"/><bgColor indexed=\"64\"/></patternFill></fill>")
+                fills.lastIndex
+            }
+        }
+
+        fun getCustomStyle(
+            numFmtId: Int,
+            bold: Boolean,
+            fontArgb: String,
+            fillArgb: String,
+            borderId: Int,
+            align: String
+        ): Int {
+            val fId = getOrAddFont(bold, fontArgb)
+            val flId = getOrAddFill(fillArgb)
+            val safeAlign = if (align in setOf("left", "center", "right")) align else "left"
+            val key = "$numFmtId:$fId:$flId:$borderId:$safeAlign"
+            return xfMap.getOrPut(key) {
+                val applyNum = if (numFmtId != 0) " applyNumberFormat=\"1\"" else ""
+                val applyFl = if (flId != 0) " applyFill=\"1\"" else ""
+                xfs.add("<xf numFmtId=\"$numFmtId\" fontId=\"$fId\" fillId=\"$flId\" borderId=\"$borderId\" xfId=\"0\"$applyNum applyFont=\"1\"$applyFl applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"$safeAlign\" vertical=\"center\" wrapText=\"1\"/></xf>")
+                xfs.lastIndex
+            }
+        }
+
+        fun toXml(nsBase: String): String {
+            return buildString {
+                append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n")
+                append("<styleSheet xmlns=\"$nsBase/spreadsheetml/2006/main\">\n")
+                append("  <numFmts count=\"1\">\n")
+                append("    <numFmt numFmtId=\"164\" formatCode=\"&quot;₹&quot;#,##0.00\"/>\n")
+                append("  </numFmts>\n")
+                append("  <fonts count=\"${fonts.size}\">\n")
+                fonts.forEach { append("    ").append(it).append("\n") }
+                append("  </fonts>\n")
+                append("  <fills count=\"${fills.size}\">\n")
+                fills.forEach { append("    ").append(it).append("\n") }
+                append("  </fills>\n")
+                append("  <borders count=\"3\">\n")
+                append("    <border><left/><right/><top/><bottom/><diagonal/></border>\n")
+                append("    <border><left style=\"thin\"><color rgb=\"FFE2E8F0\"/></left><right style=\"thin\"><color rgb=\"FFE2E8F0\"/></right><top style=\"thin\"><color rgb=\"FFE2E8F0\"/></top><bottom style=\"thin\"><color rgb=\"FFE2E8F0\"/></bottom><diagonal/></border>\n")
+                append("    <border><left style=\"thin\"><color rgb=\"FFCBD5E1\"/></left><right style=\"thin\"><color rgb=\"FFCBD5E1\"/></right><top style=\"medium\"><color rgb=\"FF334155\"/></top><bottom style=\"double\"><color rgb=\"FF334155\"/></bottom><diagonal/></border>\n")
+                append("  </borders>\n")
+                append("  <cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>\n")
+                append("  <cellXfs count=\"${xfs.size}\">\n")
+                xfs.forEach { append("    ").append(it).append("\n") }
+                append("  </cellXfs>\n")
+                append("  <cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>\n")
+                append("</styleSheet>")
+            }
+        }
+    }
+
+    /** Safe recursive-descent arithmetic parser for Excel expressions (+, -, *, /, parentheses) */
+    private class ArithParser(private val s: String) {
+        private var pos = 0
+
+        fun evaluate(): Double? {
+            if (s.isBlank()) return null
+            val res = parseExpr() ?: return null
+            return if (pos == s.length && res.isFinite()) res else null
+        }
+
+        private fun parseExpr(): Double? {
+            var left = parseTerm() ?: return null
+            while (pos < s.length && (s[pos] == '+' || s[pos] == '-')) {
+                val op = s[pos++]
+                val right = parseTerm() ?: return null
+                left = if (op == '+') left + right else left - right
+            }
+            return left
+        }
+
+        private fun parseTerm(): Double? {
+            var left = parseFactor() ?: return null
+            while (pos < s.length && (s[pos] == '*' || s[pos] == '/')) {
+                val op = s[pos++]
+                val right = parseFactor() ?: return null
+                if (op == '/') {
+                    if (kotlin.math.abs(right) < 1e-12) return null
+                    left /= right
+                } else {
+                    left *= right
+                }
+            }
+            return left
+        }
+
+        private fun parseFactor(): Double? {
+            if (pos >= s.length) return null
+            if (s[pos] == '+') { pos++; return parseFactor() }
+            if (s[pos] == '-') { pos++; return parseFactor()?.let { -it } }
+            if (s[pos] == '(') {
+                pos++
+                val v = parseExpr() ?: return null
+                if (pos >= s.length || s[pos] != ')') return null
+                pos++
+                return v
+            }
+            val start = pos
+            while (pos < s.length && (s[pos].isDigit() || s[pos] == '.')) pos++
+            if (pos == start) return null
+            return s.substring(start, pos).toDoubleOrNull()
+        }
+    }
+
+    /** Splits top-level comma-separated formula arguments respecting nested parentheses and quoted strings */
+    private fun splitFormulaArgs(argStr: String): List<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var depth = 0
+        var inQuote = false
+        for (ch in argStr) {
+            when {
+                ch == '"' -> { inQuote = !inQuote; cur.append(ch) }
+                !inQuote && ch == '(' -> { depth++; cur.append(ch) }
+                !inQuote && ch == ')' -> { depth--; cur.append(ch) }
+                !inQuote && ch == ',' && depth == 0 -> { out.add(cur.toString().trim()); cur.setLength(0) }
+                else -> cur.append(ch)
+            }
+        }
+        if (cur.isNotEmpty()) out.add(cur.toString().trim())
+        return out
+    }
+
+    private fun isSingleOuterFunctionCall(f: String, openParenIdx: Int): Boolean {
+        if (openParenIdx < 0 || !f.endsWith(")")) return false
+        var depth = 0
+        var inQuote = false
+        for (i in openParenIdx until f.length) {
+            val ch = f[i]
+            if (ch == '"') inQuote = !inQuote
+            else if (!inQuote) {
+                if (ch == '(') depth++
+                else if (ch == ')') {
+                    depth--
+                    if (depth == 0 && i < f.lastIndex) return false
+                }
+            }
+        }
+        return depth == 0
+    }
+
+    private fun resolveCellRawValue(ref: String, rows: List<List<String>>, depth: Int): Pair<String, Boolean>? {
+        val clean = ref.trim().uppercase(Locale.ROOT).replace("$", "")
+        val m = Regex("^([A-Z]+)(\\d+)$").matchEntire(clean) ?: return null
+        val c = colIndexFromLetters(m.groupValues[1])
+        val r = (m.groupValues[2].toIntOrNull() ?: return null) - 1
+        if (r !in rows.indices || c !in rows[r].indices) return "" to false
+        val raw = rows[r][c].trim()
+        if (raw.startsWith("=") && raw.length > 1) {
+            return if (depth < 7) evalFormulaCached(raw.substring(1), rows, depth + 1) else null
+        }
+        val num = parseNumericValue(raw)
+        return if (num != null) num.toString() to true else raw to false
+    }
+
+    private fun collectRangeCells(rangeRef: String, rows: List<List<String>>, depth: Int): List<Pair<String, Boolean>> {
+        val clean = rangeRef.trim().uppercase(Locale.ROOT).replace("$", "")
+        val m = Regex("^([A-Z]+)(\\d+):([A-Z]+)(\\d+)$").matchEntire(clean) ?: return emptyList()
+        val c1 = colIndexFromLetters(m.groupValues[1])
+        val r1 = (m.groupValues[2].toIntOrNull() ?: return emptyList()) - 1
+        val c2 = colIndexFromLetters(m.groupValues[3])
+        val r2 = (m.groupValues[4].toIntOrNull() ?: return emptyList()) - 1
+        if (c1 < 0 || c2 < 0 || r1 < 0 || r2 < 0) return emptyList()
+        val out = mutableListOf<Pair<String, Boolean>>()
+        for (r in minOf(r1, r2)..minOf(maxOf(r1, r2), rows.lastIndex)) {
+            for (c in minOf(c1, c2)..minOf(maxOf(c1, c2), rows[r].lastIndex)) {
+                val raw = rows[r][c].trim()
+                if (raw.startsWith("=") && raw.length > 1 && depth < 7) {
+                    evalFormulaCached(raw.substring(1), rows, depth + 1)?.let { out.add(it) } ?: out.add("" to false)
+                } else {
+                    val num = parseNumericValue(raw)
+                    if (num != null) out.add(num.toString() to true) else out.add(raw to false)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun matchesCriteria(cell: Pair<String, Boolean>, critRaw: String): Boolean {
+        val crit = critRaw.trim().removeSurrounding("\"")
+        val opMatch = Regex("^(>=|<=|<>|!=|=|>|<)(.*)$").matchEntire(crit)
+        val op = opMatch?.groupValues?.get(1) ?: "="
+        val rhsStr = (opMatch?.groupValues?.get(2) ?: crit).trim()
+        val lhsNum = if (cell.second) cell.first.toDoubleOrNull() else parseNumericValue(cell.first)
+        val rhsNum = rhsStr.toDoubleOrNull()
+        if (lhsNum != null && rhsNum != null) {
+            return when (op) {
+                ">" -> lhsNum > rhsNum
+                "<" -> lhsNum < rhsNum
+                ">=" -> lhsNum >= rhsNum
+                "<=" -> lhsNum <= rhsNum
+                "<>", "!=" -> lhsNum != rhsNum
+                else -> kotlin.math.abs(lhsNum - rhsNum) < 1e-9
+            }
+        }
+        val eq = cell.first.trim().equals(rhsStr, ignoreCase = true)
+        return if (op == "<>" || op == "!=") !eq else eq
+    }
+
+    /** Full native formula cache evaluator: SUM, AVERAGE, COUNT, COUNTA, MIN, MAX, SUMIF, COUNTIF, IF, VLOOKUP, XLOOKUP, ROUND, ABS, INT & arithmetic */
+    private fun evalFormulaCached(rawF: String, rows: List<List<String>>, depth: Int = 0): Pair<String, Boolean>? {
+        if (depth > 8) return null
+        val f = rawF.trim().removePrefix("=").trim()
+        if (f.isBlank()) return null
+        if (f.startsWith("\"") && f.endsWith("\"") && f.length >= 2) {
+            return f.substring(1, f.length - 1) to false
+        }
+        parseNumericValue(f)?.let { return it.toString() to true }
+
+        val openIdx = f.indexOf('(')
+        if (openIdx > 0 && isSingleOuterFunctionCall(f, openIdx)) {
+            val fnRaw = f.substring(0, openIdx).trim()
+            if (Regex("(?i)^(?:_xlfn\\.)?[A-Z0-9_]+$").matches(fnRaw)) {
+                val fn = fnRaw.removePrefix("_xlfn.").removePrefix("_XLFN.").uppercase(Locale.ROOT)
+                val args = splitFormulaArgs(f.substring(openIdx + 1, f.lastIndex))
+                when (fn) {
+                    "SUM", "AVERAGE", "COUNT", "MIN", "MAX" -> {
+                        val nums = mutableListOf<Double>()
+                        for (a in args) {
+                            if (a.contains(":")) {
+                                collectRangeCells(a, rows, depth + 1).forEach { (v, isN) ->
+                                    if (isN) v.toDoubleOrNull()?.let { nums.add(it) }
+                                }
+                            } else {
+                                evalFormulaCached(a, rows, depth + 1)?.let { (v, isN) ->
+                                    if (isN) v.toDoubleOrNull()?.let { nums.add(it) }
+                                }
+                            }
+                        }
+                        if (fn == "COUNT") return nums.size.toDouble().toString() to true
+                        if (nums.isEmpty()) return null
+                        val ans = when (fn) {
+                            "SUM" -> nums.sum()
+                            "AVERAGE" -> nums.sum() / nums.size.toDouble()
+                            "MIN" -> nums.minOrNull() ?: return null
+                            else -> nums.maxOrNull() ?: return null
+                        }
+                        return ans.toString() to true
+                    }
+                    "COUNTA" -> {
+                        var cnt = 0
+                        for (a in args) {
+                            if (a.contains(":")) cnt += collectRangeCells(a, rows, depth + 1).count { it.first.isNotBlank() }
+                            else if (evalFormulaCached(a, rows, depth + 1)?.first?.isNotBlank() == true) cnt++
+                        }
+                        return cnt.toDouble().toString() to true
+                    }
+                    "COUNTIF" -> {
+                        if (args.size < 2) return null
+                        val cells = collectRangeCells(args[0], rows, depth + 1)
+                        val crit = evalFormulaCached(args[1], rows, depth + 1)?.first ?: args[1]
+                        return cells.count { matchesCriteria(it, crit) }.toDouble().toString() to true
+                    }
+                    "SUMIF" -> {
+                        if (args.size < 2) return null
+                        val critCells = collectRangeCells(args[0], rows, depth + 1)
+                        val crit = evalFormulaCached(args[1], rows, depth + 1)?.first ?: args[1]
+                        val sumCells = if (args.size >= 3) collectRangeCells(args[2], rows, depth + 1) else critCells
+                        var total = 0.0
+                        for (i in 0 until minOf(critCells.size, sumCells.size)) {
+                            if (matchesCriteria(critCells[i], crit) && sumCells[i].second) {
+                                total += sumCells[i].first.toDoubleOrNull() ?: 0.0
+                            }
+                        }
+                        return total.toString() to true
+                    }
+                    "IF" -> {
+                        if (args.size < 2) return null
+                        val cond = args[0].trim()
+                        val cm = Regex("^(.*?)(>=|<=|<>|!=|=|>|<)(.*)$").matchEntire(cond) ?: return null
+                        val lhs = evalFormulaCached(cm.groupValues[1], rows, depth + 1) ?: return null
+                        val rhs = evalFormulaCached(cm.groupValues[3], rows, depth + 1) ?: return null
+                        val op = cm.groupValues[2]
+                        val condTrue = matchesCriteria(lhs, "$op${rhs.first}")
+                        val branch = if (condTrue) args[1] else args.getOrElse(2) { "FALSE" }
+                        return evalFormulaCached(branch, rows, depth + 1)
+                    }
+                    "VLOOKUP" -> {
+                        if (args.size < 3) return null
+                        val needle = evalFormulaCached(args[0], rows, depth + 1)?.first?.trim() ?: return null
+                        val rng = args[1].trim().uppercase(Locale.ROOT).replace("$", "")
+                        val rm = Regex("^([A-Z]+)(\\d+):([A-Z]+)(\\d+)$").matchEntire(rng) ?: return null
+                        val colOffset = (evalFormulaCached(args[2], rows, depth + 1)?.first?.toDoubleOrNull()?.toInt() ?: return null) - 1
+                        val c1 = colIndexFromLetters(rm.groupValues[1])
+                        val r1 = (rm.groupValues[2].toIntOrNull() ?: return null) - 1
+                        val c2 = colIndexFromLetters(rm.groupValues[3])
+                        val r2 = (rm.groupValues[4].toIntOrNull() ?: return null) - 1
+                        val targetCol = c1 + colOffset
+                        if (colOffset < 0 || targetCol > c2) return null
+                        for (r in minOf(r1, r2)..minOf(maxOf(r1, r2), rows.lastIndex)) {
+                            val keyVal = resolveCellRawValue("${colLetter(c1)}${r + 1}", rows, depth + 1)?.first?.trim() ?: ""
+                            val numEq = keyVal.toDoubleOrNull() != null && needle.toDoubleOrNull() != null &&
+                                kotlin.math.abs(keyVal.toDouble() - needle.toDouble()) < 1e-9
+                            if (keyVal.equals(needle, ignoreCase = true) || numEq) {
+                                return resolveCellRawValue("${colLetter(targetCol)}${r + 1}", rows, depth + 1)
+                            }
+                        }
+                        return null
+                    }
+                    "XLOOKUP" -> {
+                        if (args.size < 3) return null
+                        val needle = evalFormulaCached(args[0], rows, depth + 1)?.first?.trim() ?: return null
+                        val lookCells = collectRangeCells(args[1], rows, depth + 1)
+                        val retCells = collectRangeCells(args[2], rows, depth + 1)
+                        for (i in 0 until minOf(lookCells.size, retCells.size)) {
+                            val kv = lookCells[i].first.trim()
+                            val numEq = kv.toDoubleOrNull() != null && needle.toDoubleOrNull() != null &&
+                                kotlin.math.abs(kv.toDouble() - needle.toDouble()) < 1e-9
+                            if (kv.equals(needle, ignoreCase = true) || numEq) return retCells[i]
+                        }
+                        return if (args.size >= 4) evalFormulaCached(args[3], rows, depth + 1) else null
+                    }
+                    "ROUND" -> {
+                        if (args.size < 2) return null
+                        val v = evalFormulaCached(args[0], rows, depth + 1)?.first?.toDoubleOrNull() ?: return null
+                        val d = evalFormulaCached(args[1], rows, depth + 1)?.first?.toDoubleOrNull()?.toInt()?.coerceIn(0, 6) ?: 0
+                        val factor = Math.pow(10.0, d.toDouble())
+                        return (kotlin.math.round(v * factor) / factor).toString() to true
+                    }
+                    "ABS" -> {
+                        val v = evalFormulaCached(args.firstOrNull().orEmpty(), rows, depth + 1)?.first?.toDoubleOrNull() ?: return null
+                        return kotlin.math.abs(v).toString() to true
+                    }
+                    "INT" -> {
+                        val v = evalFormulaCached(args.firstOrNull().orEmpty(), rows, depth + 1)?.first?.toDoubleOrNull() ?: return null
+                        return kotlin.math.floor(v).toString() to true
+                    }
+                }
+            }
+        }
+
+        val cleanRef = f.replace("$", "")
+        if (Regex("^[A-Za-z]+\\d+$").matches(cleanRef)) {
+            return resolveCellRawValue(cleanRef, rows, depth + 1)
+        }
+
+        if (cleanRef.any { it in "+-*/" }) {
+            var ok = true
+            val replaced = Regex("([A-Za-z]+)(\\d+)").replace(cleanRef) { m ->
+                val v = resolveCellRawValue("${m.groupValues[1]}${m.groupValues[2]}", rows, depth + 1)
+                if (v != null && v.second) v.first else { ok = false; "0" }
+            }
+            if (ok && replaced.none { it.isLetter() }) {
+                ArithParser(replaced.replace(" ", "")).evaluate()?.let { return it.toString() to true }
+            }
+        }
+        return null
+    }
+
+    private fun buildWorksheetXml(
+        spec: ExcelSheetSpec,
+        styleBuilder: XlsxStyleBuilder,
+        nsBase: String,
+        isFirstSheet: Boolean = true
+    ): String {
+        val table = spec.table
         val rows = table.rows
         val maxCols = rows.maxOfOrNull { it.size } ?: 1
         val colWidths = IntArray(maxCols) { 14 }
@@ -1265,14 +1767,33 @@ object MeeraFileStudio {
         colsXml.append("</cols>")
 
         val tabAttr = if (isFirstSheet) " tabSelected=\"1\"" else ""
-        val sheetViewsXml = if (rows.size >= 2) {
-            "<sheetViews><sheetView$tabAttr showGridLines=\"1\" workbookViewId=\"0\">" +
-                "<pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/>" +
-                "<selection pane=\"bottomLeft\" activeCell=\"A2\" sqref=\"A2\"/>" +
-                "</sheetView></sheetViews>"
+        val freezeSpec = spec.freezePane.trim().uppercase(Locale.ROOT)
+        val freezeMatch = Regex("^([A-Z]+)(\\d+)$").matchEntire(freezeSpec)
+        val sheetViewsXml = if (rows.size >= 2 && freezeSpec != "NONE" && freezeSpec != "OFF" && freezeMatch != null) {
+            val xSplit = colIndexFromLetters(freezeMatch.groupValues[1]).coerceAtLeast(0)
+            val ySplit = ((freezeMatch.groupValues[2].toIntOrNull() ?: 2) - 1).coerceAtLeast(0)
+            if (xSplit > 0 || ySplit > 0) {
+                val xAttr = if (xSplit > 0) " xSplit=\"$xSplit\"" else ""
+                val yAttr = if (ySplit > 0) " ySplit=\"$ySplit\"" else ""
+                val activePane = when {
+                    xSplit > 0 && ySplit > 0 -> "bottomRight"
+                    xSplit > 0 -> "topRight"
+                    else -> "bottomLeft"
+                }
+                "<sheetViews><sheetView$tabAttr showGridLines=\"1\" workbookViewId=\"0\">" +
+                    "<pane$xAttr$yAttr topLeftCell=\"$freezeSpec\" activePane=\"$activePane\" state=\"frozen\"/>" +
+                    "<selection pane=\"$activePane\" activeCell=\"$freezeSpec\" sqref=\"$freezeSpec\"/>" +
+                    "</sheetView></sheetViews>"
+            } else {
+                "<sheetViews><sheetView$tabAttr showGridLines=\"1\" workbookViewId=\"0\"/></sheetViews>"
+            }
         } else {
             "<sheetViews><sheetView$tabAttr showGridLines=\"1\" workbookViewId=\"0\"/></sheetViews>"
         }
+
+        val customHeaderStyleId = if (spec.headerFillHex != "FF1F2937") {
+            styleBuilder.getCustomStyle(0, true, "FFFFFFFF", spec.headerFillHex, 1, "center")
+        } else 1
 
         val sheetXml = StringBuilder()
         sheetXml.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
@@ -1296,8 +1817,10 @@ object MeeraFileStudio {
                 val ref = "${colLetter(cIdx)}$rNum"
                 val trimmed = rawVal.trim()
                 val isDecCol = cIdx in table.decimalColIndices
+                val isCurrCol = cIdx in spec.currencyCols
+                val isPctCol = cIdx in spec.percentCols
                 val isLeadingZeroCode = trimmed.length > 1 && trimmed.startsWith("0") && trimmed.all { it.isDigit() }
-                val isLongIdCode = !isHeader && !isSummary && !isDecCol && trimmed.length >= 7 && trimmed.all { it.isDigit() }
+                val isLongIdCode = !isHeader && !isSummary && !isDecCol && !isCurrCol && trimmed.length >= 7 && trimmed.all { it.isDigit() }
                 val keepAsTextCode = isLeadingZeroCode || isLongIdCode
                 val num = if (keepAsTextCode) null else parseNumericValue(trimmed)
                 val isFormula = trimmed.startsWith("=") && trimmed.length > 1
@@ -1311,27 +1834,74 @@ object MeeraFileStudio {
                 val isCellSummaryStyle = isCellSummaryLabel || (isFormula && (trimmed.uppercase(Locale.ROOT).startsWith("=SUM(") || trimmed.uppercase(Locale.ROOT).startsWith("=AVERAGE("))) ||
                     (isSummary && row.size <= 4)
 
-                val styleId = when {
-                    isHeader && trimmed.isNotEmpty() -> 1
+                var styleId = when {
+                    isHeader && trimmed.isNotEmpty() -> customHeaderStyleId
                     isHeader -> 0
-                    isCellSummaryStyle && (isFormula || num != null) -> if (isDecCol || isFormula) 8 else 9
+                    isCellSummaryStyle && (isFormula || num != null) -> when {
+                        isCurrCol -> 14
+                        isPctCol -> 17
+                        isDecCol || isFormula -> 8
+                        else -> 9
+                    }
                     isCellSummaryStyle -> 7
                     keepAsTextCode -> if (isZebra) 11 else 10
                     isSerial && num != null -> if (isZebra) 6 else 5
+                    (isFormula || num != null) && isCurrCol -> if (isZebra) 13 else 12
+                    (isFormula || num != null) && isPctCol -> if (isZebra) 16 else 15
                     (isFormula || num != null) && !isDecCol -> if (isZebra) 6 else 5
                     (isFormula || num != null) -> if (isZebra) 4 else 3
                     else -> if (isZebra && trimmed.isNotEmpty()) 2 else 0
                 }
 
+                val matchedOverride = spec.cellStyles.lastOrNull { cellMatchesRange(rIdx, cIdx, it.range) }
+                if (matchedOverride != null) {
+                    val ovFill = if (matchedOverride.fillHex.isNotBlank()) normalizeArgbHex(matchedOverride.fillHex, "") else if (isHeader) spec.headerFillHex else ""
+                    val defaultFontColor = if (ovFill.isNotBlank() && isHeader) "FFFFFFFF" else "FF1F2937"
+                    val ovFont = if (matchedOverride.fontHex.isNotBlank()) normalizeArgbHex(matchedOverride.fontHex, defaultFontColor) else defaultFontColor
+                    val ovBold = matchedOverride.bold ?: (isHeader || isCellSummaryStyle)
+                    val ovNumFmt = when (matchedOverride.numFmt) {
+                        "currency", "inr", "rs" -> 164
+                        "percent", "%" -> 10
+                        "decimal", "float" -> 2
+                        "integer", "int" -> 1
+                        "text" -> 49
+                        else -> when {
+                            isCurrCol && (isFormula || num != null) -> 164
+                            isPctCol && (isFormula || num != null) -> 10
+                            isDecCol && (isFormula || num != null) -> 2
+                            else -> 0
+                        }
+                    }
+                    val ovAlign = matchedOverride.align.ifBlank {
+                        when {
+                            isHeader -> "center"
+                            isFormula || num != null -> "right"
+                            else -> "left"
+                        }
+                    }
+                    val ovBorder = if (isCellSummaryStyle) 2 else 1
+                    styleId = styleBuilder.getCustomStyle(ovNumFmt, ovBold, ovFont, ovFill, ovBorder, ovAlign)
+                }
+
                 if (isFormula) {
                     val rawF = trimmed.substring(1)
                     val f = xmlEsc(normalizeExcelFormula(rawF))
-                    val cachedNum: Double? = evalSimpleRangeFormula(rawF, rows)
-                    val cachedTag = if (cachedNum != null) {
-                        val fmtVal = if (isDecCol || (cachedNum % 1.0 != 0.0)) String.format(Locale.US, "%.2f", cachedNum) else String.format(Locale.US, "%.0f", cachedNum)
-                        "<v>$fmtVal</v>"
-                    } else ""
-                    sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><f>$f</f>$cachedTag</c>")
+                    val cached = evalFormulaCached(rawF, rows, 0)
+                    if (cached != null) {
+                        if (cached.second) {
+                            val dVal = cached.first.toDoubleOrNull()
+                            val fmtVal = if (dVal != null) {
+                                if (isPctCol) String.format(Locale.US, "%.4f", dVal)
+                                else if (isDecCol || isCurrCol || (dVal % 1.0 != 0.0)) String.format(Locale.US, "%.2f", dVal)
+                                else String.format(Locale.US, "%.0f", dVal)
+                            } else cached.first
+                            sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><f>$f</f><v>$fmtVal</v></c>")
+                        } else {
+                            sheetXml.append("<c r=\"$ref\" s=\"$styleId\" t=\"str\"><f>$f</f><v>${xmlEsc(cached.first)}</v></c>")
+                        }
+                    } else {
+                        sheetXml.append("<c r=\"$ref\" s=\"$styleId\"><f>$f</f></c>")
+                    }
                 } else if (num != null) {
                     val plainNum = try {
                         java.math.BigDecimal.valueOf(num).stripTrailingZeros().toPlainString()
@@ -1346,12 +1916,21 @@ object MeeraFileStudio {
             sheetXml.append("</row>")
         }
         sheetXml.append("</sheetData>")
-        if (rows.size >= 2 && maxCols >= 1) {
+        if (rows.size >= 2 && maxCols >= 1 && spec.mergedCells.isEmpty()) {
             val firstSummaryIdx = rows.drop(1).indexOfFirst { isSummaryRow(it) || isSectionRow(it) }
             val lastFilterRow = if (firstSummaryIdx > 0) (1 + firstSummaryIdx) else rows.size
             if (lastFilterRow >= 2) {
                 sheetXml.append("<autoFilter ref=\"A1:${colLetter(maxCols - 1)}$lastFilterRow\"/>")
             }
+        }
+        val validMerges = spec.mergedCells
+            .map { it.trim().uppercase(Locale.ROOT).replace("$", "") }
+            .filter { Regex("^[A-Z]+\\d+:[A-Z]+\\d+$").matches(it) }
+            .distinct()
+        if (validMerges.isNotEmpty()) {
+            sheetXml.append("<mergeCells count=\"${validMerges.size}\">")
+            validMerges.forEach { sheetXml.append("<mergeCell ref=\"$it\"/>") }
+            sheetXml.append("</mergeCells>")
         }
         sheetXml.append("</worksheet>")
         return sheetXml.toString()
@@ -1361,15 +1940,19 @@ object MeeraFileStudio {
         val nsBase = "http://schemas." + "openxmlformats.org"
         val usedNames = mutableSetOf<String>()
         val cleanSheets = sheets.mapIndexed { idx, spec ->
-            sanitizeSheetName(spec.name, usedNames, idx + 1) to spec.table
+            spec.copy(name = sanitizeSheetName(spec.name, usedNames, idx + 1))
+        }
+        val styleBuilder = XlsxStyleBuilder()
+        val sheetXmlList = cleanSheets.mapIndexed { idx, spec ->
+            buildWorksheetXml(spec, styleBuilder, nsBase, idx == 0)
         }
 
         val sheetOverrides = StringBuilder()
         val sheetTags = StringBuilder()
         val sheetRels = StringBuilder()
-        for ((idx, pair) in cleanSheets.withIndex()) {
+        for ((idx, spec) in cleanSheets.withIndex()) {
             val sNum = idx + 1
-            val safeName = xmlEsc(pair.first)
+            val safeName = xmlEsc(spec.name)
             sheetOverrides.append("  <Override PartName=\"/xl/worksheets/sheet$sNum.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>\n")
             sheetTags.append("    <sheet name=\"$safeName\" sheetId=\"$sNum\" r:id=\"rId$sNum\"/>\n")
             sheetRels.append("  <Relationship Id=\"rId$sNum\" Type=\"$nsBase/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet$sNum.xml\"/>\n")
@@ -1404,42 +1987,7 @@ object MeeraFileStudio {
             "  <Relationship Id=\"$styleRelId\" Type=\"$nsBase/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\n" +
             "</Relationships>"
 
-        val styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
-            "<styleSheet xmlns=\"$nsBase/spreadsheetml/2006/main\">\n" +
-            "  <fonts count=\"3\">\n" +
-            "    <font><sz val=\"10.5\"/><color rgb=\"FF1F2937\"/><name val=\"Arial\"/></font>\n" +
-            "    <font><b/><sz val=\"10.5\"/><color rgb=\"FFFFFFFF\"/><name val=\"Arial\"/></font>\n" +
-            "    <font><b/><sz val=\"10.5\"/><color rgb=\"FF111827\"/><name val=\"Arial\"/></font>\n" +
-            "  </fonts>\n" +
-            "  <fills count=\"5\">\n" +
-            "    <fill><patternFill patternType=\"none\"/></fill>\n" +
-            "    <fill><patternFill patternType=\"gray125\"/></fill>\n" +
-            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1F2937\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
-            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF9FAFB\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
-            "    <fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFF1F5F9\"/><bgColor indexed=\"64\"/></patternFill></fill>\n" +
-            "  </fills>\n" +
-            "  <borders count=\"3\">\n" +
-            "    <border><left/><right/><top/><bottom/><diagonal/></border>\n" +
-            "    <border><left style=\"thin\"><color rgb=\"FFE2E8F0\"/></left><right style=\"thin\"><color rgb=\"FFE2E8F0\"/></right><top style=\"thin\"><color rgb=\"FFE2E8F0\"/></top><bottom style=\"thin\"><color rgb=\"FFE2E8F0\"/></bottom><diagonal/></border>\n" +
-            "    <border><left style=\"thin\"><color rgb=\"FFCBD5E1\"/></left><right style=\"thin\"><color rgb=\"FFCBD5E1\"/></right><top style=\"medium\"><color rgb=\"FF334155\"/></top><bottom style=\"double\"><color rgb=\"FF334155\"/></bottom><diagonal/></border>\n" +
-            "  </borders>\n" +
-            "  <cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>\n" +
-            "  <cellXfs count=\"12\">\n" +
-            "    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
-            "    <xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
-            "    <xf numFmtId=\"0\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\" wrapText=\"1\"/></xf>\n" +
-            "    <xf numFmtId=\"2\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"2\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"1\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"0\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"left\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"2\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"1\" fontId=\"2\" fillId=\"4\" borderId=\"2\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"49\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
-            "    <xf numFmtId=\"49\" fontId=\"0\" fillId=\"3\" borderId=\"1\" xfId=\"0\" applyNumberFormat=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf>\n" +
-            "  </cellXfs>\n" +
-            "  <cellStyles count=\"1\"><cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/></cellStyles>\n" +
-            "</styleSheet>"
+        val styles = styleBuilder.toXml(nsBase)
 
         ZipOutputStream(FileOutputStream(outFile)).use { zos ->
             fun put(name: String, data: String) {
@@ -1452,9 +2000,8 @@ object MeeraFileStudio {
             put("xl/workbook.xml", workbook)
             put("xl/_rels/workbook.xml.rels", wbRels)
             put("xl/styles.xml", styles)
-            for ((idx, pair) in cleanSheets.withIndex()) {
-                val sNum = idx + 1
-                put("xl/worksheets/sheet$sNum.xml", buildWorksheetXml(pair.second, nsBase, idx == 0))
+            for ((idx, xml) in sheetXmlList.withIndex()) {
+                put("xl/worksheets/sheet${idx + 1}.xml", xml)
             }
         }
     }
@@ -1538,14 +2085,24 @@ object MeeraFileStudio {
         return out
     }
 
-    private fun buildPdfFile(outFile: File, title: String, subtitle: String, sections: List<DocSection>) {
+    private fun buildPdfFile(
+        outFile: File,
+        title: String,
+        subtitle: String,
+        sections: List<DocSection>,
+        themeHex: String = "1E3A8A",
+        orientation: String = "auto"
+    ) {
         val doc = PdfDocument()
-        val pageW = 595
-        val pageH = 842
+        val maxTableCols = sections.mapNotNull { it.table?.rows?.firstOrNull()?.size }.maxOrNull() ?: 0
+        val useLandscape = orientation == "landscape" || (orientation != "portrait" && maxTableCols >= 6)
+        val pageW = if (useLandscape) 842 else 595
+        val pageH = if (useLandscape) 595 else 842
         val margin = 36f
         val maxW = pageW - margin * 2
+        val themeColorInt = try { Color.parseColor("#$themeHex") } catch (_: Exception) { Color.parseColor("#1E3A8A") }
 
-        val bannerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E3A8A") }
+        val bannerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = themeColorInt }
         val bannerTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = 15.5f
@@ -1556,7 +2113,7 @@ object MeeraFileStudio {
             textSize = 9.5f
         }
         val headingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1E3A8A")
+            color = themeColorInt
             textSize = 12.2f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
@@ -1566,7 +2123,7 @@ object MeeraFileStudio {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val accentBar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#2563EB")
+            color = themeColorInt
             strokeWidth = 1.4f
         }
         val kvLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1578,7 +2135,7 @@ object MeeraFileStudio {
             color = Color.parseColor("#1E293B")
             textSize = 10.3f
         }
-        val tblHeaderBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E3A8A") }
+        val tblHeaderBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = themeColorInt }
         val tblHeaderText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = 9.6f
@@ -1775,8 +2332,18 @@ object MeeraFileStudio {
         doc.close()
     }
 
-    private fun buildDocxFile(outFile: File, title: String, subtitle: String, sections: List<DocSection>) {
+    private fun buildDocxFile(
+        outFile: File,
+        title: String,
+        subtitle: String,
+        sections: List<DocSection>,
+        themeHex: String = "1E3A8A",
+        orientation: String = "auto"
+    ) {
         val nsBase = "http://schemas." + "openxmlformats.org"
+        val maxTableCols = sections.mapNotNull { it.table?.rows?.firstOrNull()?.size }.maxOrNull() ?: 0
+        val useLandscape = orientation == "landscape" || (orientation != "portrait" && maxTableCols >= 7)
+        val tableTotalDxa = if (useLandscape) 14678 else 9360
         val body = StringBuilder()
 
         fun appendParagraph(
@@ -1806,7 +2373,7 @@ object MeeraFileStudio {
             val rows = table.rows
             if (rows.isEmpty()) return
             val colCount = rows.first().size.coerceAtLeast(1)
-            val totalDxa = 9360
+            val totalDxa = tableTotalDxa
             val weights = IntArray(colCount) { 4 }
             for (c in 0 until colCount) {
                 var maxLen = 4
@@ -1839,7 +2406,7 @@ object MeeraFileStudio {
                 val isSum = !isHeader && isSummaryRow(row)
                 val isZebra = !isHeader && !isSum && (rIdx % 2 == 0)
                 val fillHex = when {
-                    isHeader -> "1E3A8A"
+                    isHeader -> themeHex
                     isSum -> "DBEAFE"
                     isZebra -> "F8FAFC"
                     else -> null
@@ -1872,14 +2439,14 @@ object MeeraFileStudio {
         }
 
         // Document Title & Optional Subtitle
-        appendParagraph(title, bold = true, halfPtSize = 36, colorHex = "1E3A8A", spaceBefore = 0, spaceAfter = if (subtitle.isNotBlank()) 40 else 140, bottomBorderHex = if (subtitle.isBlank()) "2563EB" else null)
+        appendParagraph(title, bold = true, halfPtSize = 36, colorHex = themeHex, spaceBefore = 0, spaceAfter = if (subtitle.isNotBlank()) 40 else 140, bottomBorderHex = if (subtitle.isBlank()) themeHex else null)
         if (subtitle.isNotBlank()) {
             appendParagraph(subtitle, bold = false, halfPtSize = 20, colorHex = "64748B", spaceBefore = 0, spaceAfter = 160, bottomBorderHex = "CBD5E1")
         }
 
         for (sec in sections) {
             if (sec.heading.isNotBlank()) {
-                appendParagraph(sec.heading, bold = true, halfPtSize = 26, colorHex = "1E3A8A", spaceBefore = 180, spaceAfter = 80, bottomBorderHex = "E2E8F0")
+                appendParagraph(sec.heading, bold = true, halfPtSize = 26, colorHex = themeHex, spaceBefore = 180, spaceAfter = 80, bottomBorderHex = "E2E8F0")
             }
             if (sec.subheading.isNotBlank()) {
                 appendParagraph(sec.subheading, bold = true, halfPtSize = 22, colorHex = "334155", spaceBefore = 100, spaceAfter = 60)
@@ -1900,8 +2467,9 @@ object MeeraFileStudio {
             sec.table?.let { appendTableXml(it) }
         }
 
-        // Standard 0.75-inch printable page margins for clean MS Word / Google Docs / WPS layout
-        body.append("<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1080\" w:right=\"1080\" w:bottom=\"1080\" w:left=\"1080\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>")
+        // Standard 0.75-inch printable page margins (auto Landscape for wide 7+ column tables)
+        val pgSzXml = if (useLandscape) "<w:pgSz w:w=\"16838\" w:h=\"11906\" w:orient=\"landscape\"/>" else "<w:pgSz w:w=\"11906\" w:h=\"16838\"/>"
+        body.append("<w:sectPr>$pgSzXml<w:pgMar w:top=\"1080\" w:right=\"1080\" w:bottom=\"1080\" w:left=\"1080\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>")
 
         val docXml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
             "<w:document xmlns:w=\"$nsBase/wordprocessingml/2006/main\"><w:body>$body</w:body></w:document>"

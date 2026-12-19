@@ -559,17 +559,38 @@ object MeeraFileVault {
             val bytes = entries[sheetKey] ?: continue
             val tabTitle = realSheetNames.getOrNull(sIdx) ?: sheetKey.substringAfterLast("/").removeSuffix(".xml")
             sb.append("=== Sheet: ").append(tabTitle).append(" ===\n")
+            fun colIndexFromCellRef(ref: String): Int {
+                var idx = 0
+                for (ch in ref) {
+                    if (ch in 'A'..'Z') idx = idx * 26 + (ch.code - 'A'.code + 1)
+                    else if (ch in 'a'..'z') idx = idx * 26 + (ch.uppercaseChar().code - 'A'.code + 1)
+                    else break
+                }
+                return idx - 1
+            }
             val p = Xml.newPullParser()
             p.setInput(ByteArrayInputStream(bytes), "UTF-8")
             val rowCells = mutableListOf<String>()
+            var curRowNum = 0
+            var cellRef = ""
             var cellType = ""
             var cellVal = ""
+            var cellFormula = ""
             var ev = p.eventType
             while (ev != XmlPullParser.END_DOCUMENT && sb.length < maxChars) {
                 when (ev) {
                     XmlPullParser.START_TAG -> when (p.name) {
-                        "row" -> rowCells.clear()
-                        "c" -> { cellType = p.getAttributeValue(null, "t").orEmpty(); cellVal = "" }
+                        "row" -> {
+                            rowCells.clear()
+                            curRowNum = p.getAttributeValue(null, "r")?.toIntOrNull() ?: (curRowNum + 1)
+                        }
+                        "c" -> {
+                            cellRef = p.getAttributeValue(null, "r").orEmpty()
+                            cellType = p.getAttributeValue(null, "t").orEmpty()
+                            cellVal = ""
+                            cellFormula = ""
+                        }
+                        "f" -> cellFormula = p.nextText().trim()
                         "v" -> {
                             val rawV = p.nextText()
                             cellVal = if (cellType == "s") sharedStrings.getOrElse(rawV.toIntOrNull() ?: -1) { rawV } else rawV
@@ -577,8 +598,24 @@ object MeeraFileVault {
                         "t" -> if (cellType == "inlineStr") cellVal += p.nextText()
                     }
                     XmlPullParser.END_TAG -> when (p.name) {
-                        "c" -> rowCells.add(cellVal.trim())
-                        "row" -> if (rowCells.any { it.isNotBlank() }) sb.append(rowCells.joinToString(" | ")).append("\n")
+                        "c" -> {
+                            val colIdx = colIndexFromCellRef(cellRef)
+                            val display = if (cellFormula.isNotBlank()) {
+                                val cleanF = cellFormula.removePrefix("_xlfn.")
+                                if (cellVal.isNotBlank()) "=$cleanF [$cellVal]" else "=$cleanF"
+                            } else cellVal.trim()
+                            if (colIdx >= 0) {
+                                while (rowCells.size < colIdx) rowCells.add("")
+                                if (colIdx == rowCells.size) rowCells.add(display) else rowCells[colIdx] = display
+                            } else {
+                                rowCells.add(display)
+                            }
+                        }
+                        "row" -> {
+                            if (rowCells.any { it.isNotBlank() }) {
+                                sb.append("R").append(curRowNum).append(": ").append(rowCells.joinToString(" | ")).append("\n")
+                            }
+                        }
                     }
                 }
                 ev = p.next()
