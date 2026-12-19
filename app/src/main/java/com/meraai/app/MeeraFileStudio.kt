@@ -327,30 +327,32 @@ object MeeraFileStudio {
                     }
                 }
                 "PDF" -> {
-                    val title = aiJson.optString("title", rawBase)
-                    val paragraphs = parseStringList(aiJson.optJSONArray("paragraphs"))
-                    val aiHeaders = parseStringList(aiJson.optJSONArray("headers"))
-                    val bodyRaw = parseRows(aiJson.optJSONArray("rows"))
-                    val rawRows = if (aiHeaders.isNotEmpty() && bodyRaw.firstOrNull()?.map { it.trim().lowercase(Locale.ROOT) } != aiHeaders.map { it.trim().lowercase(Locale.ROOT) }) {
-                        listOf(aiHeaders) + bodyRaw
-                    } else bodyRaw
-                    val aiSumCols = parseIntSet(aiJson.optJSONArray("sum_cols"))
-                    val aiDecCols = parseIntSet(aiJson.optJSONArray("decimal_cols"))
-                    val audited = if (rawRows.isNotEmpty()) auditAndNormalizeTable(rawRows, forExcel = false, aiSumCols = aiSumCols, aiDecimalCols = aiDecCols) else null
-                    buildPdfFile(tempFile, title, paragraphs, audited)
+                    val title = aiJson.optString("title", rawBase).ifBlank { rawBase }
+                    val subtitle = aiJson.optString("subtitle", "").trim()
+                    val sections = parseRichDocSections(aiJson)
+                    val tableCount = sections.count { it.table != null }
+                    val totalRows = sections.sumOf { it.table?.dataRowCount ?: 0 }
+                    buildPdfFile(tempFile, title, subtitle, sections)
                     mimeType = "application/pdf"
-                    auditLog = audited?.auditNote ?: "PDF paragraphs=${paragraphs.size}"
-                    val rowInfo = if (audited != null) " (${audited.dataRowCount} डेटा रो, ग्रिड टेबल)" else ""
-                    summaryNote = "इंडस्ट्रियल PDF '$title'$rowInfo"
+                    auditLog = "PDF sections=${sections.size}, tables=$tableCount, rows=$totalRows"
+                    val detailInfo = when {
+                        tableCount > 1 -> " (${sections.size} सेक्शन, $tableCount टेबल्स, $totalRows डेटा रो)"
+                        tableCount == 1 -> " ($totalRows डेटा रो, ग्रिड टेबल)"
+                        else -> " (${sections.size} सेक्शन)"
+                    }
+                    summaryNote = "रिच PDF '$title'$detailInfo"
                 }
                 else -> {
-                    val title = aiJson.optString("title", rawBase)
-                    val paragraphs = parseStringList(aiJson.optJSONArray("paragraphs"))
-                    val rawRows = parseRows(aiJson.optJSONArray("rows"))
-                    buildDocxFile(tempFile, title, paragraphs, rawRows)
+                    val title = aiJson.optString("title", rawBase).ifBlank { rawBase }
+                    val subtitle = aiJson.optString("subtitle", "").trim()
+                    val sections = parseRichDocSections(aiJson)
+                    val tableCount = sections.count { it.table != null }
+                    val totalRows = sections.sumOf { it.table?.dataRowCount ?: 0 }
+                    buildDocxFile(tempFile, title, subtitle, sections)
                     mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                    auditLog = "DOCX paragraphs=${paragraphs.size}, rows=${rawRows.size}"
-                    summaryNote = "Word डॉक्यूमेंट '$title'"
+                    auditLog = "DOCX sections=${sections.size}, tables=$tableCount, rows=$totalRows"
+                    val detailInfo = if (tableCount > 0) " (${sections.size} सेक्शन, $tableCount बॉर्डर टेबल)" else " (${sections.size} सेक्शन)"
+                    summaryNote = "प्रोफ़ेशनल Word डॉक्यूमेंट '$title'$detailInfo"
                 }
             }
 
@@ -794,13 +796,13 @@ object MeeraFileStudio {
             "(2) EDITING EXISTING FILES (EXCEL / WORD / PDF): When modifying an existing document, preserve all untouched data, tab names, and sections faithfully — change ONLY what the user asked to add, reorganize, calculate, or edit. Do not include the auto-generated `Summary` tab inside `sheets[]`. " +
             "(3) EXCEL FULL FREEDOM (SIDE-BY-SIDE BLOCKS & CUSTOM FORMULAS): You can place ANY valid Excel formula starting with `=` directly inside any cell in `rows` (e.g. `=SUM(C2:C11)`, `=AVERAGE(C2:C11)`, `=SUM(G2:G33)`, `=B2*C2`, `=C12*0.18`, `=C12+G34`). If the user asks for side-by-side tables on the SAME sheet (e.g. first 10 rows in cols A-C, an empty separator column `\"\"` in col D, and 32 rows in cols E-G with separate totals), OR asks for custom formulas/layout, set `\"preserve_layout\": true` on that sheet and output the exact 2D grid + live `=` formulas in `rows`! Remember Excel row 1 is `headers` and row 2 is `rows[0]`. " +
             "(4) SMART DEFAULTS (ONLY WHEN USER GIVES NO SPECIAL LAYOUT): Keep each entry on one row; unwrap paper-wrapped side-by-side scans into one clean vertical table (`\"preserve_layout\": false`); put distinct lots/parties into separate tabs in `sheets[]` when helpful; set `sum_cols` and `decimal_cols` (0-based indices) for clean auto-totals and 0.00 formatting. " +
-            "(5) WORD & PDF CLARITY: Use clean titles, well-structured paragraphs/headings, and accurate tabular rows matching the user's request. " +
+            "(5) WORD & PDF FULL FREEDOM: Structure any letter, resume, invoice, report, or edited document freely using `subtitle` (optional) and `sections[]` — each section can include `heading`, `subheading`, `paragraphs[]`, `bullets[]`, `key_values` (array of [label, value] pairs), and/or a styled `table` (`{\"headers\":[...],\"rows\":[...],\"sum_cols\":[...],\"decimal_cols\":[...],\"preserve_layout\":false}`). You can include 0, 1, or multiple tables across sections, and Word will render real bordered tables. When editing an existing Word/PDF file, keep all untouched sections intact and change ONLY what the user requested! " +
             "(6) If any handwritten/blurry value is genuinely uncertain, note it briefly in `uncertain_rows`; otherwise return []."
 
         val schemaPrompt = if (fmt == "EXCEL") {
             "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"sheets\":[{\"sheet_name\":\"Sheet1\",\"preserve_layout\":false,\"headers\":[\"Col1\",\"Col2\"],\"rows\":[[\"v1\",\"v2\"]],\"sum_cols\":[1],\"decimal_cols\":[1]}],\"uncertain_rows\":[]}. $naturalGuidance"
         } else {
-            "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"title\":\"Clean Report Title\",\"paragraphs\":[\"Summary\"],\"headers\":[\"Col1\",\"Col2\"],\"rows\":[[\"v1\",\"v2\"]],\"sum_cols\":[1],\"decimal_cols\":[1],\"uncertain_rows\":[]}. $naturalGuidance"
+            "Return ONLY valid JSON: {\"file_name\":\"clean_name\",\"title\":\"Document Title\",\"subtitle\":\"Optional Subtitle / Date\",\"sections\":[{\"heading\":\"Section Heading\",\"subheading\":\"\",\"key_values\":[[\"Label\",\"Value\"]],\"paragraphs\":[\"Body text\"],\"bullets\":[\"Point 1\"],\"table\":{\"preserve_layout\":false,\"headers\":[\"Col1\",\"Col2\"],\"rows\":[[\"v1\",\"v2\"]],\"sum_cols\":[1],\"decimal_cols\":[1]}}],\"uncertain_rows\":[]}. $naturalGuidance"
         }
 
         val allSources = sourceItems.ifEmpty { listOfNotNull(sourceItem) }.distinctBy { it.id }.take(6)
@@ -1245,7 +1247,86 @@ object MeeraFileStudio {
         }
     }
 
-    private fun buildPdfFile(outFile: File, title: String, paragraphs: List<String>, table: AuditedTable?) {
+    private data class DocSection(
+        val heading: String = "",
+        val subheading: String = "",
+        val keyValues: List<Pair<String, String>> = emptyList(),
+        val paragraphs: List<String> = emptyList(),
+        val bullets: List<String> = emptyList(),
+        val table: AuditedTable? = null
+    )
+
+    private fun parseKeyValues(arr: JSONArray?): List<Pair<String, String>> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<Pair<String, String>>()
+        for (i in 0 until arr.length()) {
+            val item = arr.opt(i)
+            when (item) {
+                is JSONArray -> {
+                    val k = item.optString(0, "").trim()
+                    val v = item.optString(1, "").trim()
+                    if (k.isNotBlank() || v.isNotBlank()) out.add(k to v)
+                }
+                is JSONObject -> {
+                    val k = item.optString("label", item.optString("key", "")).trim()
+                    val v = item.optString("value", "").trim()
+                    if (k.isNotBlank() || v.isNotBlank()) out.add(k to v)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun parseAuditedDocTable(obj: JSONObject?): AuditedTable? {
+        if (obj == null) return null
+        val h = parseStringList(obj.optJSONArray("headers"))
+        val b = parseRows(obj.optJSONArray("rows"))
+        val raw = if (h.isNotEmpty() && b.firstOrNull()?.map { it.trim().lowercase(Locale.ROOT) } != h.map { it.trim().lowercase(Locale.ROOT) }) {
+            listOf(h) + b
+        } else b
+        if (raw.isEmpty()) return null
+        val sumC = parseIntSet(obj.optJSONArray("sum_cols"))
+        val decC = parseIntSet(obj.optJSONArray("decimal_cols"))
+        val preserve = obj.optBoolean("preserve_layout", false)
+        return auditAndNormalizeTable(raw, forExcel = false, aiSumCols = sumC, aiDecimalCols = decC, preserveLayout = preserve)
+    }
+
+    private fun parseRichDocSections(aiJson: JSONObject): List<DocSection> {
+        val out = mutableListOf<DocSection>()
+        val secArr = aiJson.optJSONArray("sections")
+        if (secArr != null && secArr.length() > 0) {
+            for (i in 0 until secArr.length()) {
+                val o = secArr.optJSONObject(i) ?: continue
+                val heading = o.optString("heading", "").trim()
+                val subheading = o.optString("subheading", "").trim()
+                val kvs = parseKeyValues(o.optJSONArray("key_values"))
+                val paras = parseStringList(o.optJSONArray("paragraphs"))
+                val bullets = parseStringList(o.optJSONArray("bullets"))
+                val tblObj = o.optJSONObject("table") ?: if (o.has("rows") || o.has("headers")) o else null
+                val tbl = parseAuditedDocTable(tblObj)
+                if (heading.isNotBlank() || subheading.isNotBlank() || kvs.isNotEmpty() || paras.isNotEmpty() || bullets.isNotEmpty() || tbl != null) {
+                    out.add(DocSection(heading, subheading, kvs, paras, bullets, tbl))
+                }
+            }
+        }
+        // Seamless backward compatibility if Gemini returned top-level paragraphs / headers / rows
+        val topParas = parseStringList(aiJson.optJSONArray("paragraphs"))
+        val topBullets = parseStringList(aiJson.optJSONArray("bullets"))
+        val topKvs = parseKeyValues(aiJson.optJSONArray("key_values"))
+        val topTbl = if (out.none { it.table != null } && (aiJson.has("rows") || aiJson.has("headers"))) {
+            parseAuditedDocTable(aiJson)
+        } else null
+        if (out.isEmpty()) {
+            if (topKvs.isNotEmpty() || topParas.isNotEmpty() || topBullets.isNotEmpty() || topTbl != null) {
+                out.add(DocSection(keyValues = topKvs, paragraphs = topParas, bullets = topBullets, table = topTbl))
+            }
+        } else if (topTbl != null) {
+            out.add(DocSection(table = topTbl))
+        }
+        return out
+    }
+
+    private fun buildPdfFile(outFile: File, title: String, subtitle: String, sections: List<DocSection>) {
         val doc = PdfDocument()
         val pageW = 595
         val pageH = 842
@@ -1262,26 +1343,45 @@ object MeeraFileStudio {
             color = Color.parseColor("#CBD5E1")
             textSize = 9.5f
         }
+        val headingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#1E3A8A")
+            textSize = 12.2f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val subheadPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#334155")
+            textSize = 10.6f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val accentBar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#2563EB")
+            strokeWidth = 1.4f
+        }
+        val kvLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#0F172A")
+            textSize = 10.2f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#1E293B")
-            textSize = 10.5f
+            textSize = 10.3f
         }
         val tblHeaderBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E3A8A") }
         val tblHeaderText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 9.8f
+            textSize = 9.6f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val zebraBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F8FAFC") }
         val summaryBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#DBEAFE") }
         val summaryText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#0F172A")
-            textSize = 10f
+            textSize = 9.8f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val cellText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#1E293B")
-            textSize = 9.8f
+            textSize = 9.6f
         }
         val gridStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#CBD5E1")
@@ -1317,40 +1417,37 @@ object MeeraFileStudio {
 
         canvas.drawRoundRect(RectF(margin, y, pageW - margin, y + 48f), 6f, 6f, bannerBg)
         canvas.drawText(title.take(58), margin + 12f, y + 22f, bannerTitle)
-        canvas.drawText("Industrial Report • $dateLabel", margin + 12f, y + 38f, bannerSub)
+        val bannerSubText = subtitle.ifBlank { dateLabel }.take(78)
+        canvas.drawText(bannerSubText, margin + 12f, y + 38f, bannerSub)
         y += 62f
 
-        fun drawWrappedPara(text: String) {
+        fun drawWrappedText(text: String, paint: Paint = bodyPaint, indentX: Float = 0f, lineH: Float = 14.8f) {
+            val availW = (maxW - indentX).coerceAtLeast(80f)
             val words = text.split(Regex("\\s+"))
             var line = ""
             for (w in words) {
                 val cand = if (line.isEmpty()) w else "$line $w"
-                if (bodyPaint.measureText(cand) <= maxW) {
+                if (paint.measureText(cand) <= availW) {
                     line = cand
                 } else {
-                    if (y + 15f > pageH - 42f) startNextPage()
-                    canvas.drawText(line, margin, y, bodyPaint)
-                    y += 15f
+                    if (y + lineH > pageH - 42f) startNextPage()
+                    canvas.drawText(line, margin + indentX, y, paint)
+                    y += lineH
                     line = w
                 }
             }
             if (line.isNotEmpty()) {
-                if (y + 15f > pageH - 42f) startNextPage()
-                canvas.drawText(line, margin, y, bodyPaint)
-                y += 15f
+                if (y + lineH > pageH - 42f) startNextPage()
+                canvas.drawText(line, margin + indentX, y, paint)
+                y += lineH
             }
         }
 
-        for (p in paragraphs) {
-            drawWrappedPara(p)
-            y += 4f
-        }
-
-        if (table != null && table.rows.isNotEmpty()) {
-            y += 6f
+        fun drawTableBlock(table: AuditedTable) {
             val rows = table.rows
+            if (rows.isEmpty()) return
+            y += 4f
             val colCount = rows.first().size.coerceAtLeast(1)
-
             val weights = FloatArray(colCount) { 1f }
             for (c in 0 until colCount) {
                 var maxLen = 4
@@ -1418,6 +1515,46 @@ object MeeraFileStudio {
                 }
                 drawGridRow(row, isHeader = false, isZebra = isZeb, isSummary = isSum)
             }
+            y += 8f
+        }
+
+        for (sec in sections) {
+            if (sec.heading.isNotBlank()) {
+                if (y + 34f > pageH - 42f) startNextPage()
+                y += 4f
+                drawWrappedText(sec.heading, headingPaint, indentX = 0f, lineH = 16.5f)
+                canvas.drawLine(margin, y - 9f, pageW - margin, y - 9f, accentBar)
+                y += 3f
+            }
+            if (sec.subheading.isNotBlank()) {
+                if (y + 20f > pageH - 42f) startNextPage()
+                drawWrappedText(sec.subheading, subheadPaint, indentX = 0f, lineH = 15f)
+                y += 2f
+            }
+            for ((k, v) in sec.keyValues) {
+                val lineText = if (k.isNotBlank() && v.isNotBlank()) "$k: $v" else (k + v)
+                if (k.isNotBlank() && v.isNotBlank() && kvLabelPaint.measureText("$k: ") + bodyPaint.measureText(v) <= maxW) {
+                    if (y + 15f > pageH - 42f) startNextPage()
+                    val labelStr = "$k: "
+                    canvas.drawText(labelStr, margin, y, kvLabelPaint)
+                    canvas.drawText(v, margin + kvLabelPaint.measureText(labelStr), y, bodyPaint)
+                    y += 15f
+                } else {
+                    drawWrappedText(lineText, bodyPaint, indentX = 0f, lineH = 14.8f)
+                }
+            }
+            if (sec.keyValues.isNotEmpty()) y += 4f
+            for (p in sec.paragraphs) {
+                drawWrappedText(p, bodyPaint, indentX = 0f, lineH = 14.8f)
+                y += 4f
+            }
+            for (b in sec.bullets) {
+                drawWrappedText("• $b", bodyPaint, indentX = 10f, lineH = 14.6f)
+                y += 2.5f
+            }
+            if (sec.bullets.isNotEmpty()) y += 3f
+            sec.table?.let { drawTableBlock(it) }
+            y += 4f
         }
 
         drawFooter()
@@ -1426,16 +1563,133 @@ object MeeraFileStudio {
         doc.close()
     }
 
-    private fun buildDocxFile(outFile: File, title: String, paragraphs: List<String>, rows: List<List<String>>) {
+    private fun buildDocxFile(outFile: File, title: String, subtitle: String, sections: List<DocSection>) {
         val nsBase = "http://schemas." + "openxmlformats.org"
         val body = StringBuilder()
-        body.append("<w:p><w:r><w:rPr><w:b/><w:sz w:val=\"32\"/></w:rPr><w:t>${xmlEsc(title)}</w:t></w:r></w:p>")
-        for (p in paragraphs) {
-            body.append("<w:p><w:r><w:t xml:space=\"preserve\">${xmlEsc(p)}</w:t></w:r></w:p>")
+
+        fun appendParagraph(
+            text: String,
+            bold: Boolean = false,
+            halfPtSize: Int = 22,
+            colorHex: String = "1E293B",
+            spaceBefore: Int = 40,
+            spaceAfter: Int = 100,
+            leftIndent: Int = 0,
+            bottomBorderHex: String? = null
+        ) {
+            body.append("<w:p><w:pPr>")
+            body.append("<w:spacing w:before=\"$spaceBefore\" w:after=\"$spaceAfter\" w:line=\"276\" w:lineRule=\"auto\"/>")
+            if (leftIndent > 0) body.append("<w:ind w:left=\"$leftIndent\"/>")
+            if (bottomBorderHex != null) {
+                body.append("<w:pBdr><w:bottom w:val=\"single\" w:sz=\"8\" w:space=\"4\" w:color=\"$bottomBorderHex\"/></w:pBdr>")
+            }
+            body.append("</w:pPr><w:r><w:rPr>")
+            body.append("<w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/>")
+            if (bold) body.append("<w:b/>")
+            body.append("<w:color w:val=\"$colorHex\"/><w:sz w:val=\"$halfPtSize\"/><w:szCs w:val=\"$halfPtSize\"/>")
+            body.append("</w:rPr><w:t xml:space=\"preserve\">${xmlEsc(text)}</w:t></w:r></w:p>")
         }
-        for (row in rows) {
-            body.append("<w:p><w:r><w:t xml:space=\"preserve\">${xmlEsc(row.joinToString(" | "))}</w:t></w:r></w:p>")
+
+        fun appendTableXml(table: AuditedTable) {
+            val rows = table.rows
+            if (rows.isEmpty()) return
+            val colCount = rows.first().size.coerceAtLeast(1)
+            val totalDxa = 9360
+            val weights = IntArray(colCount) { 4 }
+            for (c in 0 until colCount) {
+                var maxLen = 4
+                for (r in rows) maxLen = maxOf(maxLen, r.getOrElse(c) { "" }.length)
+                weights[c] = maxLen.coerceIn(4, 28)
+            }
+            val sumW = weights.sum().coerceAtLeast(1)
+            val colWidths = IntArray(colCount) { c -> ((weights[c].toLong() * totalDxa) / sumW).toInt().coerceAtLeast(650) }
+
+            body.append("<w:tbl><w:tblPr>")
+            body.append("<w:tblW w:w=\"$totalDxa\" w:type=\"dxa\"/>")
+            body.append("<w:tblBorders>")
+            body.append("<w:top w:val=\"single\" w:sz=\"6\" w:space=\"0\" w:color=\"CBD5E1\"/>")
+            body.append("<w:left w:val=\"single\" w:sz=\"6\" w:space=\"0\" w:color=\"CBD5E1\"/>")
+            body.append("<w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"0\" w:color=\"CBD5E1\"/>")
+            body.append("<w:right w:val=\"single\" w:sz=\"6\" w:space=\"0\" w:color=\"CBD5E1\"/>")
+            body.append("<w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"E2E8F0\"/>")
+            body.append("<w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"E2E8F0\"/>")
+            body.append("</w:tblBorders>")
+            body.append("<w:tblCellMar>")
+            body.append("<w:top w:w=\"90\" w:type=\"dxa\"/><w:left w:w=\"120\" w:type=\"dxa\"/>")
+            body.append("<w:bottom w:w=\"90\" w:type=\"dxa\"/><w:right w:w=\"120\" w:type=\"dxa\"/>")
+            body.append("</w:tblCellMar></w:tblPr>")
+            body.append("<w:tblGrid>")
+            for (w in colWidths) body.append("<w:gridCol w:w=\"$w\"/>")
+            body.append("</w:tblGrid>")
+
+            for ((rIdx, row) in rows.withIndex()) {
+                val isHeader = rIdx == 0
+                val isSum = !isHeader && isSummaryRow(row)
+                val isZebra = !isHeader && !isSum && (rIdx % 2 == 0)
+                val fillHex = when {
+                    isHeader -> "1E3A8A"
+                    isSum -> "DBEAFE"
+                    isZebra -> "F8FAFC"
+                    else -> null
+                }
+                val textColor = if (isHeader) "FFFFFF" else "1E293B"
+                val isBold = isHeader || isSum
+
+                body.append("<w:tr>")
+                if (isHeader) body.append("<w:trPr><w:tblHeader/></w:trPr>")
+                for (c in 0 until colCount) {
+                    val cellVal = row.getOrElse(c) { "" }
+                    val jc = when {
+                        isHeader || c in table.serialColIndices -> "center"
+                        c in table.numericColIndices -> "right"
+                        else -> "left"
+                    }
+                    body.append("<w:tc><w:tcPr><w:tcW w:w=\"${colWidths[c]}\" w:type=\"dxa\"/>")
+                    if (fillHex != null) body.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"$fillHex\"/>")
+                    body.append("<w:vAlign w:val=\"center\"/></w:tcPr>")
+                    body.append("<w:p><w:pPr><w:jc w:val=\"$jc\"/><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>")
+                    body.append("<w:r><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/>")
+                    if (isBold) body.append("<w:b/>")
+                    body.append("<w:color w:val=\"$textColor\"/><w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/>")
+                    body.append("</w:rPr><w:t xml:space=\"preserve\">${xmlEsc(cellVal)}</w:t></w:r></w:p></w:tc>")
+                }
+                body.append("</w:tr>")
+            }
+            body.append("</w:tbl>")
+            appendParagraph("", spaceBefore = 0, spaceAfter = 100)
         }
+
+        // Document Title & Optional Subtitle
+        appendParagraph(title, bold = true, halfPtSize = 36, colorHex = "1E3A8A", spaceBefore = 0, spaceAfter = if (subtitle.isNotBlank()) 40 else 140, bottomBorderHex = if (subtitle.isBlank()) "2563EB" else null)
+        if (subtitle.isNotBlank()) {
+            appendParagraph(subtitle, bold = false, halfPtSize = 20, colorHex = "64748B", spaceBefore = 0, spaceAfter = 160, bottomBorderHex = "CBD5E1")
+        }
+
+        for (sec in sections) {
+            if (sec.heading.isNotBlank()) {
+                appendParagraph(sec.heading, bold = true, halfPtSize = 26, colorHex = "1E3A8A", spaceBefore = 180, spaceAfter = 80, bottomBorderHex = "E2E8F0")
+            }
+            if (sec.subheading.isNotBlank()) {
+                appendParagraph(sec.subheading, bold = true, halfPtSize = 22, colorHex = "334155", spaceBefore = 100, spaceAfter = 60)
+            }
+            for ((k, v) in sec.keyValues) {
+                body.append("<w:p><w:pPr><w:spacing w:before=\"30\" w:after=\"60\"/></w:pPr>")
+                if (k.isNotBlank()) {
+                    body.append("<w:r><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/><w:b/><w:color w:val=\"0F172A\"/><w:sz w:val=\"21\"/><w:szCs w:val=\"21\"/></w:rPr><w:t xml:space=\"preserve\">${xmlEsc("$k: ")}</w:t></w:r>")
+                }
+                body.append("<w:r><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/><w:color w:val=\"1E293B\"/><w:sz w:val=\"21\"/><w:szCs w:val=\"21\"/></w:rPr><w:t xml:space=\"preserve\">${xmlEsc(v)}</w:t></w:r></w:p>")
+            }
+            for (p in sec.paragraphs) {
+                appendParagraph(p, bold = false, halfPtSize = 22, colorHex = "1E293B", spaceBefore = 40, spaceAfter = 110)
+            }
+            for (b in sec.bullets) {
+                appendParagraph("•  $b", bold = false, halfPtSize = 21, colorHex = "1E293B", spaceBefore = 25, spaceAfter = 60, leftIndent = 360)
+            }
+            sec.table?.let { appendTableXml(it) }
+        }
+
+        // Standard 0.75-inch printable page margins for clean MS Word / Google Docs / WPS layout
+        body.append("<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1080\" w:right=\"1080\" w:bottom=\"1080\" w:left=\"1080\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>")
 
         val docXml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n" +
             "<w:document xmlns:w=\"$nsBase/wordprocessingml/2006/main\"><w:body>$body</w:body></w:document>"
