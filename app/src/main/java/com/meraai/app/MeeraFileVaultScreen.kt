@@ -117,7 +117,7 @@ fun MeeraFileVaultOverlay(vm: VoiceViewModel) {
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "${files.size} फ़ाइलें सेव हैं",
+                            "${files.size} फ़ाइलें सेव हैं • 3-Speed AI File Studio",
                             color = p.textSecondary,
                             fontSize = 12.sp
                         )
@@ -375,6 +375,16 @@ fun MeeraFileVaultOverlay(vm: VoiceViewModel) {
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
+                                            val previewLine = item.extractedPreview.trim()
+                                            if (previewLine.isNotBlank()) {
+                                                Text(
+                                                    previewLine,
+                                                    color = p.textSecondary.copy(alpha = 0.82f),
+                                                    fontSize = 10.5.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                         Box(
                                             Modifier
@@ -428,6 +438,23 @@ fun MeeraFileVaultOverlay(vm: VoiceViewModel) {
                                                 vm.sendTextQuery("इस फ़ाइल '${item.name}' को ध्यान से पढ़कर संक्षेप में समझाओ", speakAloud = true)
                                             }
                                         )
+                                        val canUndo = remember(item.id, item.timestamp) { MeeraFileVault.hasUndoBackup(ctx, item.id) }
+                                        if (canUndo) {
+                                            Text(
+                                                "↩️ Undo",
+                                                color = if (p.isDark) Color(0xFFFBBF24) else Color(0xFFB45309),
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.clickable {
+                                                    val restored = MeeraFileVault.undoLastEdit(ctx, item.id)
+                                                    if (restored != null) {
+                                                        Toast.makeText(ctx, "↩️ '${restored.name}' का पिछला वर्ज़न वापस आ गया!", Toast.LENGTH_SHORT).show()
+                                                    } else {
+                                                        Toast.makeText(ctx, "पिछला बैकअप उपलब्ध नहीं है", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            )
+                                        }
                                         Spacer(Modifier.weight(1f))
                                         Icon(
                                             Icons.Rounded.DeleteOutline,

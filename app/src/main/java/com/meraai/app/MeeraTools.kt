@@ -530,7 +530,7 @@ object MeeraTools {
         funcs.put(
             JSONObject()
                 .put("name", "create_or_edit_file")
-                .put("description", "AI File Studio: Create or edit a native Excel (.xlsx with live formulas like =SUM, =B2*C2, GST), PDF (.pdf), or Word (.docx) file from scratch OR by converting/editing a shared photo, bill, PDF, or Excel file in MeeraFileVault. Auto-saves to Downloads and sets it as the active file.")
+                .put("description", "3-Speed AI File Studio: Create or edit Excel (.xlsx with live formulas like =SUM, =AVERAGE, =IF, =VLOOKUP, =XLOOKUP, charts, conditional formatting, custom colors, merged cells, and non-destructive edits), PDF (.pdf), or Word (.docx) from scratch OR from shared photos/bills/PDF/Excel/Word in MeeraFileVault. Auto-routes between Native OOXML and Pro Python (openpyxl/python-docx/reportlab), saves cleanly in-place to Downloads & Vault with verified disk proof.")
                 .put("parameters", JSONObject().put("type", "OBJECT")
                     .put("properties", JSONObject()
                         .put("output_format", JSONObject().put("type", "STRING").put("description", "Target format: 'EXCEL', 'PDF', or 'WORD'"))
@@ -541,8 +541,16 @@ object MeeraTools {
         )
         funcs.put(
             JSONObject()
+                .put("name", "undo_last_file_edit")
+                .put("description", "Instantly undo the last in-place edit on an Excel, Word, or PDF file in MeeraFileVault & Downloads, restoring the previous version.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("file_query", JSONObject().put("type", "STRING").put("description", "File name or 'latest' / 'excel' / 'word' / 'pdf'"))))
+        )
+        funcs.put(
+            JSONObject()
                 .put("name", "open_file_vault")
-                .put("description", "Open the dedicated File Vault & AI File Studio screen where the user can view, open, share, delete, or create Excel/PDF/Word files.")
+                .put("description", "Open the dedicated File Vault & AI File Studio screen where the user can view, open, share, undo, delete, or create Excel/PDF/Word files.")
                 .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
         )
         funcs.put(
@@ -1499,6 +1507,23 @@ object MeeraTools {
                         true, name,
                         "ठीक है राहुल, मैंने आपकी $fmt फ़ाइल बनानी शुरू कर दी है—स्क्रीन पर लाइव प्रोग्रेस दिख रहा है, तैयार होते ही बता दूँगी!",
                         "STARTED_IN_BACKGROUND_NOT_READY_YET: $fmt file generation has ONLY JUST STARTED (15%). The file DOES NOT EXIST YET! CRITICAL: NEVER say the file is ready/completed yet and NEVER call send_file_on_whatsapp yet! Only say in 1 short sentence that you have started generating it and will tell him once ready (or stay silent if you already said you are starting it)."
+                    )
+                }
+            }
+            "undo_last_file_edit" -> {
+                val fq = args.optString("file_query", "latest").trim().ifBlank { "latest" }
+                val restored = MeeraFileVault.undoLastEdit(ctx, fq)
+                if (restored != null) {
+                    ToolExecutionResult(
+                        true, name,
+                        "हो गया! '${restored.name}' का पिछला वर्ज़न वापस लाकर Downloads और File Vault में सेव कर दिया है।",
+                        "VERIFIED_SUCCESS: Restored previous version of '${restored.name}' (vault_id=${restored.id}, preview=${restored.extractedPreview})"
+                    )
+                } else {
+                    ToolExecutionResult(
+                        true, name,
+                        "इस फ़ाइल का कोई पुराना Undo बैकअप नहीं मिला।",
+                        "FAILED: No undo backup available for query '$fq'."
                     )
                 }
             }

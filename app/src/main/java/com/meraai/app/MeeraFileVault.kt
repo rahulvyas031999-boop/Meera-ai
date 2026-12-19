@@ -139,12 +139,81 @@ object MeeraFileVault {
         // Do NOT duplicate file logs into the Memory tab.
     }
 
+    fun saveUndoSnapshot(ctx: Context, item: SharedFileItem) {
+        try {
+            val src = File(item.localPath)
+            if (src.exists() && src.length() > 0L) {
+                val backup = File(vaultDir(ctx.applicationContext), "undo_prev_${item.id}")
+                src.copyTo(backup, overwrite = true)
+            }
+        } catch (_: Exception) {}
+    }
+
+    fun hasUndoBackup(ctx: Context, itemId: String): Boolean {
+        if (itemId.isBlank()) return false
+        val backup = File(vaultDir(ctx.applicationContext), "undo_prev_$itemId")
+        return backup.exists() && backup.length() > 0L
+    }
+
+    /** Restores the previous version of an edited file in both Vault & public Downloads (1-Tap / Voice Undo) */
+    fun undoLastEdit(ctx: Context, fileQueryOrId: String = "latest"): SharedFileItem? {
+        ensureLoaded(ctx)
+        val app = ctx.applicationContext
+        val q = fileQueryOrId.trim()
+        val target = filesFlow.value.firstOrNull { it.id == q }
+            ?: findFile(ctx, q.ifBlank { "latest" })
+            ?: return null
+        val backup = File(vaultDir(app), "undo_prev_${target.id}")
+        if (!backup.exists() || backup.length() <= 0L) return null
+        return try {
+            val curFile = File(target.localPath)
+            val tmpSwap = File(app.cacheDir, "undo_swap_${System.currentTimeMillis()}")
+            val hadCurrent = curFile.exists() && curFile.length() > 0L
+            if (hadCurrent) curFile.copyTo(tmpSwap, overwrite = true)
+
+            val ts = System.currentTimeMillis()
+            val safeName = target.name.replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(64)
+            val restoredDest = File(vaultDir(app), "${ts}_$safeName")
+            backup.copyTo(restoredDest, overwrite = true)
+
+            if (hadCurrent && tmpSwap.exists()) {
+                tmpSwap.copyTo(backup, overwrite = true)
+                try { tmpSwap.delete() } catch (_: Exception) {}
+            } else {
+                try { backup.delete() } catch (_: Exception) {}
+            }
+            if (curFile.exists() && curFile.absolutePath != restoredDest.absolutePath) {
+                try { curFile.delete() } catch (_: Exception) {}
+            }
+
+            MeeraFileStudio.saveToPublicDownloads(app, restoredDest, target.name, target.mimeType, overwriteExisting = true)
+            val verifiedProof = MeeraFileStudio.verifyWrittenFileFromDisk(restoredDest, target.kind)
+            val restoredItem = target.copy(
+                localPath = restoredDest.absolutePath,
+                sizeBytes = restoredDest.length(),
+                timestamp = ts,
+                timeLabel = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date(ts)),
+                extractedPreview = "↩️ Restored (Undo) | $verifiedProof"
+            )
+            val updated = filesFlow.value.map { if (it.id == target.id) restoredItem else it }
+            filesFlow.value = updated
+            if (activeFileFlow.value?.id == target.id) activeFileFlow.value = restoredItem
+            persistIndex(app, updated)
+            MeeraDebugLog.log("VAULT", "Undo restored '${target.name}' -> $verifiedProof")
+            restoredItem
+        } catch (e: Exception) {
+            MeeraDebugLog.log("VAULT", "undoLastEdit error: ${e.message}")
+            null
+        }
+    }
+
     fun deleteFile(ctx: Context, itemId: String): Boolean {
         ensureLoaded(ctx)
         val current = filesFlow.value.toMutableList()
         val target = current.firstOrNull { it.id == itemId } ?: return false
         current.remove(target)
         try { File(target.localPath).delete() } catch (_: Exception) {}
+        try { File(vaultDir(ctx.applicationContext), "undo_prev_${target.id}").delete() } catch (_: Exception) {}
         filesFlow.value = current
         if (activeFileFlow.value?.id == itemId) {
             activeFileFlow.value = current.firstOrNull()

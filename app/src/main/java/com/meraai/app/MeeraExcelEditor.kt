@@ -284,33 +284,17 @@ object MeeraExcelEditor {
                 }
             }
 
+            MeeraFileVault.saveUndoSnapshot(ctx, item)
             tmpOut.copyTo(srcFile, overwrite = true)
             try { tmpOut.delete() } catch (_: Exception) {}
 
-            var savedDl = false
-            try {
-                val app = ctx.applicationContext
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val cv = ContentValues().apply {
-                        put(MediaStore.MediaColumns.DISPLAY_NAME, item.name)
-                        put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                    }
-                    val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
-                    if (uri != null) {
-                        app.contentResolver.openOutputStream(uri)?.use { out ->
-                            srcFile.inputStream().use { inp -> inp.copyTo(out) }
-                        }
-                        savedDl = true
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                    if (!dir.exists()) dir.mkdirs()
-                    srcFile.copyTo(File(dir, item.name), overwrite = true)
-                    savedDl = true
-                }
-            } catch (_: Exception) {}
+            val savedDl = MeeraFileStudio.saveToPublicDownloads(
+                ctx = ctx,
+                file = srcFile,
+                displayName = item.name,
+                mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                overwriteExisting = true
+            )
 
             val recalcNote = if (newSum != null && newAvg != null) {
                 val sStr = String.format(Locale.US, "%.2f", newSum)
