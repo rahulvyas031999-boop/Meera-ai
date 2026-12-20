@@ -36,11 +36,12 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * Meera Always-On Multi-Phrase Wake Word Engine (Phase 1 + Phase 2):
- *  - Primary : Sherpa-ONNX Neural KWS (Zipformer-GigaSpeech INT8) -> "Hey Meera", "Wake up Meera",
- *              "Hello Meera", "Okay Meera", "OK Meera", "Hi Meera" (2-3m far-field with Software AGC).
- *  - Fallback: openWakeWord (`app/src/main/assets/wakeword/meera.onnx`) if Sherpa assets unavailable.
- *  - Android 14 / Vivo Safe: Partial WakeLock + Soft Wake Chime + Full-Screen Wake Intent + 3.5s Watchdog.
+ * Meera Always-On Multi-Phrase Wake Word Engine (Phase 1 + Phase 2 + Native Crash-Loop Guard):
+ *  - Primary : Sherpa-ONNX Neural KWS (Zipformer-GigaSpeech Standard: INT8 encoder/joiner + FP32 decoder)
+ *              -> "Hey Meera", "Wake up Meera", "Hello Meera", "Okay Meera", "OK Meera", "Hi Meera".
+ *  - Fallback: openWakeWord (`app/src/main/assets/wakeword/meera.onnx`) if Sherpa assets fail or native crash guard trips.
+ *  - Anti-Crash-Loop Guard: Synchronous SharedPreferences checkpoint around native Sherpa init + first decode
+ *    so a native JNI crash can NEVER lock the user out of the app!
  */
 object MeeraWake {
     const val EXTRA_WAKE = "meera_wake"
@@ -134,7 +135,7 @@ object MeeraWake {
 }
 
 /**
- * Primary Multi-Phrase Neural KWS Engine powered by Sherpa-ONNX (Zipformer-GigaSpeech INT8).
+ * Primary Multi-Phrase Neural KWS Engine powered by Sherpa-ONNX (Zipformer-GigaSpeech Standard).
  * Assets: app/src/main/assets/sherpa_kws/{encoder.onnx,decoder.onnx,joiner.onnx,tokens.txt,keywords.txt}
  */
 class SherpaKwsEngine(ctx: Context) {
@@ -163,6 +164,13 @@ class SherpaKwsEngine(ctx: Context) {
         )
         spotter = KeywordSpotter(assetManager = ctx.assets, config = cfg)
         stream = spotter.createStream()
+        // Immediate warmup check on 1 chunk inside constructor so crash-loop guard covers first native decode too!
+        val warmup = FloatArray(1280) { 0f }
+        stream.acceptWaveform(warmup, 16000)
+        while (spotter.isReady(stream)) {
+            spotter.decode(stream)
+        }
+        spotter.reset(stream)
     }
 
     fun reset() {
@@ -177,11 +185,12 @@ class SherpaKwsEngine(ctx: Context) {
         while (spotter.isReady(stream)) {
             spotter.decode(stream)
         }
-        val kw = spotter.getResult(stream).keyword.trim()
-        if (kw.isNotEmpty()) {
+        val rawKw = spotter.getResult(stream).keyword.trim()
+        if (rawKw.isNotEmpty()) {
             spotter.reset(stream)
+            return rawKw.replace("_", " ").trim()
         }
-        return kw
+        return ""
     }
 
     fun close() {
@@ -278,6 +287,9 @@ class MeeraWakeService : Service() {
         private const val WAKE_POP_CH_ID = "meera_wake_trigger_v2"
         private const val WAKE_POP_NOTIF_ID = 109
         private const val RATE = 16000
+        private const val GUARD_PREF = "meera_wake_guard"
+        private const val KEY_SHERPA_PENDING_VER = "sherpa_pending_ver"
+        private const val KEY_SHERPA_BLOCKED_VER = "sherpa_blocked_ver"
     }
 
     private var sherpaEngine: SherpaKwsEngine? = null
@@ -287,6 +299,16 @@ class MeeraWakeService : Service() {
     private var thread: Thread? = null
     @Volatile private var running = false
     private val main = Handler(Looper.getMainLooper())
+
+    @Suppress("DEPRECATION")
+    private fun appVersionCode(): Long {
+        return try {
+            val pi = packageManager.getPackageInfo(packageName, 0)
+            if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else pi.versionCode.toLong()
+        } catch (_: Throwable) {
+            1L
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (MeeraWake.syncFromPrefs(this)) {
@@ -459,6 +481,21 @@ class MeeraWakeService : Service() {
         if (sherpaEngine != null) return sherpaEngine
         if (sherpaInitAttempted) return null
         sherpaInitAttempted = true
+
+        val sp = applicationContext.getSharedPreferences(GUARD_PREF, Context.MODE_PRIVATE)
+        val ver = appVersionCode()
+        val blockedVer = sp.getLong(KEY_SHERPA_BLOCKED_VER, -1L)
+        val pendingVer = sp.getLong(KEY_SHERPA_PENDING_VER, -1L)
+        if (blockedVer == ver || pendingVer == ver) {
+            if (blockedVer != ver) {
+                sp.edit().putLong(KEY_SHERPA_BLOCKED_VER, ver).putLong(KEY_SHERPA_PENDING_VER, -1L).commit()
+            }
+            MeeraDebugLog.log("WAKE", "Native crash-loop guard tripped for build v$ver -> safely using openWakeWord fallback")
+            return null
+        }
+
+        // Synchronous checkpoint before touching native JNI so any SIGSEGV/SIGABRT is caught on next boot!
+        sp.edit().putLong(KEY_SHERPA_PENDING_VER, ver).commit()
         return try {
             val eng = SherpaKwsEngine(applicationContext)
             sherpaEngine = eng
@@ -466,9 +503,19 @@ class MeeraWakeService : Service() {
             MeeraDebugLog.log("WAKE", "Loaded Sherpa-ONNX Neural KWS (Hey/Wake up/Hello/OK Meera)")
             eng
         } catch (t: Throwable) {
+            sp.edit().putLong(KEY_SHERPA_PENDING_VER, -1L).commit()
             MeeraDebugLog.log("WAKE", "Sherpa KWS unavailable (${t.javaClass.simpleName}: ${t.message}) -> openWakeWord fallback")
             null
         }
+    }
+
+    private fun markSherpaHealthy() {
+        try {
+            val sp = applicationContext.getSharedPreferences(GUARD_PREF, Context.MODE_PRIVATE)
+            if (sp.getLong(KEY_SHERPA_PENDING_VER, -1L) != -1L) {
+                sp.edit().putLong(KEY_SHERPA_PENDING_VER, -1L).commit()
+            }
+        } catch (_: Throwable) {}
     }
 
     private fun loop() {
@@ -514,6 +561,7 @@ class MeeraWakeService : Service() {
             var lastWake = 0L
             var peak = 0f
             var frames = 0
+            var sherpaVerifiedFrames = 0
 
             while (running) {
                 var got = 0
@@ -540,6 +588,10 @@ class MeeraWakeService : Service() {
                 val now = System.currentTimeMillis()
                 if (sherpa != null) {
                     val detectedPhrase = sherpa.process(agcFloat)
+                    if (sherpaVerifiedFrames < 10) {
+                        sherpaVerifiedFrames++
+                        if (sherpaVerifiedFrames == 10) markSherpaHealthy()
+                    }
                     if (frames % 150 == 0) {
                         MeeraDebugLog.log("WAKE", "[SHERPA] alive rms=${"%.4f".format(rawRms)} gain=${"%.1f".format(agcGain)}x")
                     }

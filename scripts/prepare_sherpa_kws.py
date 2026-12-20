@@ -7,7 +7,8 @@ import sys
 import tarfile
 
 AAR_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
-KWS_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01-mobile.tar.bz2"
+# Standard (non-mobile) archive avoids Sherpa-ONNX Issue #4443 (/downsample/Reshape_1 17 vs 16 CPU crash)
+KWS_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
 
 AAR_OUT = "app/libs/sherpa-onnx.aar"
 ASSETS_DIR = "app/src/main/assets/sherpa_kws"
@@ -30,27 +31,37 @@ def main():
     os.makedirs(ASSETS_DIR, exist_ok=True)
     os.makedirs(TMP_DIR, exist_ok=True)
 
+    # 1. Download official static-link Sherpa-ONNX AAR
     download(AAR_URL, AAR_OUT)
 
-    tar_path = os.path.join(TMP_DIR, "kws.tar.bz2")
+    # 2. Download & extract standard GigaSpeech 3.3M KWS model
+    tar_path = os.path.join(TMP_DIR, "kws_std.tar.bz2")
     download(KWS_URL, tar_path)
+    extract_dir = os.path.join(TMP_DIR, "extracted")
+    shutil.rmtree(extract_dir, ignore_errors=True)
+    os.makedirs(extract_dir, exist_ok=True)
     with tarfile.open(tar_path, "r:bz2") as tf:
-        tf.extractall(TMP_DIR)
+        tf.extractall(extract_dir)
 
-    src_dirs = [d for d in glob.glob(os.path.join(TMP_DIR, "sherpa-onnx-kws-*")) if os.path.isdir(d)]
-    assert src_dirs, f"No extracted KWS dir in {TMP_DIR}"
+    src_dirs = [d for d in glob.glob(os.path.join(extract_dir, "sherpa-onnx-kws-*")) if os.path.isdir(d)]
+    assert src_dirs, f"No extracted KWS dir in {extract_dir}"
     src = src_dirs[0]
 
-    def pick_model(role: str) -> str:
+    def pick_model(role: str, prefer_int8: bool) -> str:
         int8 = sorted(glob.glob(os.path.join(src, f"{role}*.int8.onnx")))
-        if int8:
+        fp32 = sorted([p for p in glob.glob(os.path.join(src, f"{role}*.onnx")) if not p.endswith(".int8.onnx")])
+        if prefer_int8 and int8:
             return int8[0]
-        plain = sorted(glob.glob(os.path.join(src, f"{role}*.onnx")))
-        assert plain, f"Missing {role}*.onnx in {src}"
-        return plain[0]
+        if not prefer_int8 and fp32:
+            return fp32[0]
+        candidates = int8 or fp32
+        assert candidates, f"Missing {role}*.onnx in {src}"
+        return candidates[0]
 
-    for role in ("encoder", "decoder", "joiner"):
-        chosen = pick_model(role)
+    # Official Sherpa-ONNX CPU recommendation: INT8 encoder + FP32 decoder + INT8 joiner
+    role_prefs = [("encoder", True), ("decoder", False), ("joiner", True)]
+    for role, use_int8 in role_prefs:
+        chosen = pick_model(role, prefer_int8=use_int8)
         out_fp = os.path.join(ASSETS_DIR, f"{role}.onnx")
         shutil.copy2(chosen, out_fp)
         print(f"Packed {role}.onnx <- {os.path.basename(chosen)} ({os.path.getsize(out_fp)/1024:.1f} KB)")
@@ -67,6 +78,7 @@ def main():
                 vocab.add(parts[0])
     print(f"Loaded tokens.txt vocab: {len(vocab)} tokens")
 
+    # 3. Tokenize multi-phrase wake words using exact bpe.model (or greedy fallback)
     sp = None
     bpe_files = glob.glob(os.path.join(src, "*.model"))
     if bpe_files:
@@ -109,27 +121,29 @@ def main():
             toks.extend(wt)
         return toks
 
+    # CRITICAL: @alias MUST use underscores (ZERO spaces!), otherwise Sherpa C++ treats words after space as invalid tokens!
     phrase_specs = [
-        ("HEY MEERA", 1.80, 0.24, "Hey Meera"),
-        ("HEY MIRA", 1.80, 0.24, "Hey Meera"),
-        ("HEY MERA", 1.65, 0.26, "Hey Meera"),
-        ("WAKE UP MEERA", 1.85, 0.22, "Wake up Meera"),
-        ("WAKE UP MIRA", 1.85, 0.22, "Wake up Meera"),
-        ("WAKE UP MERA", 1.70, 0.24, "Wake up Meera"),
-        ("HELLO MEERA", 1.80, 0.24, "Hello Meera"),
-        ("HELLO MIRA", 1.80, 0.24, "Hello Meera"),
-        ("HELLO MERA", 1.65, 0.26, "Hello Meera"),
-        ("OKAY MEERA", 1.75, 0.25, "Okay Meera"),
-        ("OKAY MIRA", 1.75, 0.25, "Okay Meera"),
-        ("OK MEERA", 1.70, 0.26, "OK Meera"),
-        ("OK MIRA", 1.70, 0.26, "OK Meera"),
-        ("HI MEERA", 1.55, 0.30, "Hi Meera"),
-        ("HI MIRA", 1.55, 0.30, "Hi Meera"),
+        ("HEY MEERA", 1.80, 0.24, "Hey_Meera"),
+        ("HEY MIRA", 1.80, 0.24, "Hey_Meera"),
+        ("HEY MERA", 1.65, 0.26, "Hey_Meera"),
+        ("WAKE UP MEERA", 1.85, 0.22, "Wake_up_Meera"),
+        ("WAKE UP MIRA", 1.85, 0.22, "Wake_up_Meera"),
+        ("WAKE UP MERA", 1.70, 0.24, "Wake_up_Meera"),
+        ("HELLO MEERA", 1.80, 0.24, "Hello_Meera"),
+        ("HELLO MIRA", 1.80, 0.24, "Hello_Meera"),
+        ("HELLO MERA", 1.65, 0.26, "Hello_Meera"),
+        ("OKAY MEERA", 1.75, 0.25, "Okay_Meera"),
+        ("OKAY MIRA", 1.75, 0.25, "Okay_Meera"),
+        ("OK MEERA", 1.70, 0.26, "OK_Meera"),
+        ("OK MIRA", 1.70, 0.26, "OK_Meera"),
+        ("HI MEERA", 1.55, 0.30, "Hi_Meera"),
+        ("HI MIRA", 1.55, 0.30, "Hi_Meera"),
     ]
 
     kw_lines = []
     seen = set()
-    for phrase, boost, thresh, label in phrase_specs:
+    for phrase, boost, thresh, alias in phrase_specs:
+        assert " " not in alias, f"Alias must not contain spaces: {alias}"
         toks = tokenize_phrase(phrase)
         if not toks or not all(t in vocab for t in toks):
             print(f"SKIP invalid tokens for '{phrase}': {toks}")
@@ -138,7 +152,7 @@ def main():
         if key in seen:
             continue
         seen.add(key)
-        kw_lines.append(f"{key} :{boost:.2f} #{thresh:.2f} @{label}")
+        kw_lines.append(f"{key} :{boost:.2f} #{thresh:.2f} @{alias}")
 
     assert len(kw_lines) >= 6, f"Too few verified keywords: {len(kw_lines)}"
     kw_out = os.path.join(ASSETS_DIR, "keywords.txt")
@@ -148,6 +162,32 @@ def main():
     print(f"Generated {len(kw_lines)} verified keywords in {kw_out}:")
     for ln in kw_lines:
         print("  ", ln)
+
+    # 4. REAL CI RUNTIME SMOKE TEST: Actually load & run Sherpa-ONNX KeywordSpotter on Ubuntu CPU!
+    print("Running REAL Sherpa-ONNX KeywordSpotter CI smoke test...")
+    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "sherpa-onnx"], check=True)
+    import sherpa_onnx
+    kws = sherpa_onnx.KeywordSpotter(
+        tokens=os.path.join(ASSETS_DIR, "tokens.txt"),
+        encoder=os.path.join(ASSETS_DIR, "encoder.onnx"),
+        decoder=os.path.join(ASSETS_DIR, "decoder.onnx"),
+        joiner=os.path.join(ASSETS_DIR, "joiner.onnx"),
+        num_threads=2,
+        keywords_file=kw_out,
+        keywords_score=1.6,
+        keywords_threshold=0.24,
+        max_active_paths=4,
+        num_trailing_blanks=2,
+        provider="cpu",
+    )
+    stream = kws.create_stream()
+    chunk = [0.001] * 1280
+    for _ in range(20):
+        stream.accept_waveform(16000, chunk)
+        while kws.is_ready(stream):
+            kws.decode_stream(stream)
+    _ = kws.get_result(stream)
+    print("✅ CI SMOKE TEST PASSED 100% — Model + keywords.txt + streaming decode verified on CPU!")
 
 
 if __name__ == "__main__":
