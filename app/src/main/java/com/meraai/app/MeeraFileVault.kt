@@ -728,9 +728,29 @@ object MeeraFileVault {
         val f = File(item.localPath)
         if (!f.exists()) return null
         return try {
-            val u = FileProvider.getUriForFile(ctx.applicationContext, "${ctx.applicationContext.packageName}.fileprovider", f)
+            val app = ctx.applicationContext
+            val cleanName = item.name
+                .replace(Regex("^\\d{10,14}_"), "")
+                .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                .trim()
+                .ifBlank { f.name }
+            val shareFile = try {
+                val cleanDir = File(app.cacheDir, "share_clean").apply { if (!exists()) mkdirs() }
+                val cutoff = System.currentTimeMillis() - 30 * 60_000L
+                cleanDir.listFiles()?.forEach { old ->
+                    if (old.lastModified() < cutoff && !old.name.equals(cleanName, ignoreCase = true)) {
+                        try { old.delete() } catch (_: Exception) {}
+                    }
+                }
+                val staged = File(cleanDir, cleanName)
+                f.copyTo(staged, overwrite = true)
+                staged
+            } catch (_: Exception) {
+                f
+            }
+            val u = FileProvider.getUriForFile(app, "${app.packageName}.fileprovider", shareFile)
             if (!grantPackage.isNullOrBlank()) {
-                try { ctx.applicationContext.grantUriPermission(grantPackage, u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+                try { app.grantUriPermission(grantPackage, u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
             }
             u
         } catch (e: Exception) {
@@ -739,7 +759,7 @@ object MeeraFileVault {
         }
     }
 
-    fun findFile(ctx: Context, query: String = ""): SharedFileItem? {
+    fun findFile(ctx: Context, query: String = "", strict: Boolean = false): SharedFileItem? {
         ensureLoaded(ctx)
         val list = filesFlow.value
         if (list.isEmpty()) return null
@@ -748,8 +768,20 @@ object MeeraFileVault {
         if (q.isBlank() || q in listOf("latest", "recent", "active", "shared", "current", "file", "फाइल", "फ़ाइल", "abhi", "अभी", "ye", "yeh", "यह")) {
             return active ?: list.first()
         }
-        if (q.contains("photo") || q.contains("image") || q.contains("pic") || q.contains("फोटो") || q.contains("इमेज") || q.contains("तस्वीर")) {
-            return if (active?.kind == "IMAGE") active else list.firstOrNull { it.kind == "IMAGE" }
+        val clean = q.replace(Regex("(?:फाइल|फ़ाइल|file|wali|wala|वाली|वाला|shared|शेयर)"), "").trim()
+        if (clean.isNotBlank()) {
+            list.firstOrNull { it.name.lowercase(Locale.ROOT) == clean || it.name.lowercase(Locale.ROOT).contains(clean) }?.let { return it }
+            val cleanNoExt = clean.substringBeforeLast('.').trim()
+            if (cleanNoExt.length >= 4) {
+                list.firstOrNull { it.name.lowercase(Locale.ROOT).contains(cleanNoExt) }?.let { return it }
+            }
+        }
+        val isPhotoWord = q.contains("photo") || q.contains("image") || q.contains("pic") || q.contains("फोटो") || q.contains("इमेज") || q.contains("तस्वीर")
+        if (isPhotoWord) {
+            if (!strict || MeeraGalleryFinder.isGenericImageQuery(q)) {
+                return if (active?.kind == "IMAGE") active else list.firstOrNull { it.kind == "IMAGE" }
+            }
+            return null
         }
         if (q.contains("excel") || q.contains("xlsx") || q.contains("sheet") || q.contains("csv") || q.contains("एक्सेल")) {
             return if (active?.kind == "EXCEL") active else list.firstOrNull { it.kind == "EXCEL" }
@@ -760,11 +792,7 @@ object MeeraFileVault {
         if (q.contains("word") || q.contains("docx") || q.contains("doc") || q.contains("डॉक")) {
             return if (active?.kind == "WORD") active else list.firstOrNull { it.kind == "WORD" }
         }
-        val clean = q.replace(Regex("(?:फाइल|फ़ाइल|file|wali|wala|वाली|वाला|shared|शेयर)"), "").trim()
-        if (clean.isNotBlank()) {
-            list.firstOrNull { it.name.lowercase(Locale.ROOT).contains(clean) }?.let { return it }
-        }
-        return active ?: list.first()
+        return if (strict) null else (active ?: list.first())
     }
 
     fun compressImageForLiveOrGemini(item: SharedFileItem, maxDim: Int = 1400): ByteArray? {

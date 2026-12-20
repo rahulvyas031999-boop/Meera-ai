@@ -440,11 +440,20 @@ object MeeraTools {
         )
         funcs.put(
             JSONObject()
-                .put("name", "send_file_on_whatsapp")
-                .put("description", "Send ONE or MULTIPLE files/photos/PDFs/Excel/Word documents together in a SINGLE WhatsApp share to a contact, phone number, or group. Prioritizes files in Meera Shared Vault or searches phone storage.")
+                .put("name", "find_or_show_device_photo")
+                .put("description", "Instantly find, list, or open full-screen ANY photo from the phone's Android Gallery / MediaStore (ChatGPT downloads, Camera, Downloads, Screenshots, WhatsApp). Uses visual AI matching when the user describes the photo (e.g. 'red rose flower', 'latest ChatGPT photo', 'bike photo') — MUCH faster and more accurate than manually searching inside the Gallery app!")
                 .put("parameters", JSONObject().put("type", "OBJECT")
                     .put("properties", JSONObject()
-                        .put("file_query", JSONObject().put("type", "STRING").put("description", "Single file keyword OR comma-separated list of multiple files to send together in ONE share, e.g. 'Weight_Report_07122026.xlsx, IMG-20261205-WA0050.jpg' or 'excel, photo'"))
+                        .put("query", JSONObject().put("type", "STRING").put("description", "What photo to find, e.g. 'latest', 'ChatGPT photo', 'red rose flower', 'screenshot'"))
+                        .put("action", JSONObject().put("type", "STRING").put("description", "'open' (default: open the matched photo full-screen immediately), 'find' (locate & return exact filename/folder without opening), or 'list' (list recent 8 device photos with folder & time)"))))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "send_file_on_whatsapp")
+                .put("description", "Send ONE or MULTIPLE files/photos/PDFs/Excel/Word documents together in a SINGLE WhatsApp share to a contact, phone number, or group. Automatically checks Meera Shared Vault AND phone Gallery/MediaStore (with visual matching for described Gallery photos like 'red rose flower' or 'latest ChatGPT photo') — NEVER sends a wrong unrelated file.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("file_query", JSONObject().put("type", "STRING").put("description", "Single file/photo query OR comma-separated list to send together, e.g. 'latest ChatGPT photo', 'red rose flower photo', 'Extracted_Records_20261217.xlsx', or 'excel, photo'"))
                         .put("recipient", JSONObject().put("type", "STRING").put("description", "WhatsApp contact name, phone number, or group name, e.g. 'Team Updates' or '9799032898'")))
                     .put("required", JSONArray().put("file_query").put("recipient")))
         )
@@ -1297,6 +1306,58 @@ object MeeraTools {
                 val stText = args.optString("status_text", "").trim()
                 val useShared = args.optBoolean("use_shared_photo", false)
                 postWhatsAppStatusTool(ctx, stText, useSharedPhoto = useShared)
+            }
+            "find_or_show_device_photo" -> {
+                val q = args.optString("query", "latest").trim()
+                val act = args.optString("action", "open").trim().lowercase(Locale.ROOT).ifBlank { "open" }
+                if (act == "list") {
+                    val photos = MeeraGalleryFinder.queryRecentDeviceImages(ctx, limit = 8)
+                    if (photos.isEmpty()) {
+                        ToolExecutionResult(true, name, "गैलरी में कोई हाल की फोटो नहीं मिली।", "EMPTY: No recent device images found in MediaStore.")
+                    } else {
+                        val listing = photos.mapIndexed { idx, ph ->
+                            "${idx + 1}. ${ph.displayName} (folder=${ph.folder}, ${ph.relativeTimeLabel()})"
+                        }.joinToString("\n")
+                        ToolExecutionResult(
+                            true, name,
+                            "गैलरी की सबसे ताज़ा ${photos.size} फ़ोटो मिल गई हैं — सबसे नई '${photos.first().displayName}' (${photos.first().folder}) है।",
+                            "VERIFIED_SUCCESS: Recent device photos:\n$listing"
+                        )
+                    }
+                } else {
+                    val match = MeeraGalleryFinder.findBestMatchingPhoto(ctx, q)
+                    if (match == null) {
+                        ToolExecutionResult(
+                            true, name,
+                            "मुझे गैलरी की हाल की फ़ोटो में '$q' से मैच करती कोई फ़ोटो नहीं मिली।",
+                            "FAILED: No recent Gallery photo matched '$q'."
+                        )
+                    } else {
+                        val (photo, reason) = match
+                        if (act == "open") {
+                            val opened = MeeraGalleryFinder.openDevicePhotoInGallery(ctx, photo)
+                            if (opened) {
+                                ToolExecutionResult(
+                                    true, name,
+                                    "ये रही आपकी फ़ोटो (${photo.folder} से, ${photo.relativeTimeLabel()}) — स्क्रीन पर खोल दी है! क्या इसे WhatsApp पर भेज दूँ?",
+                                    "VERIFIED_SUCCESS: Opened matched device photo '${photo.displayName}' (folder=${photo.folder}, match=$reason) full-screen. To send this exact photo on WhatsApp, call send_file_on_whatsapp with file_query='${photo.displayName}'."
+                                )
+                            } else {
+                                ToolExecutionResult(
+                                    true, name,
+                                    "फ़ोटो '${photo.displayName}' मिल गई है (${photo.folder}), लेकिन व्यूअर ऐप नहीं खुला। चाहें तो सीधे WhatsApp पर भेज दूँ?",
+                                    "PARTIAL: Found photo '${photo.displayName}' (folder=${photo.folder}, match=$reason) but ACTION_VIEW failed."
+                                )
+                            }
+                        } else {
+                            ToolExecutionResult(
+                                true, name,
+                                "फ़ोटो मिल गई: '${photo.displayName}' (${photo.folder}, ${photo.relativeTimeLabel()})।",
+                                "VERIFIED_SUCCESS: Found device photo '${photo.displayName}' (folder=${photo.folder}, match=$reason). Use file_query='${photo.displayName}' with send_file_on_whatsapp to send it."
+                            )
+                        }
+                    }
+                }
             }
             "send_file_on_whatsapp" -> {
                 val fQuery = args.optString("file_query", "").trim()
@@ -3114,29 +3175,39 @@ object MeeraTools {
         }
     }
 
-    private fun findFileUriForShare(ctx: Context, query: String): Pair<Uri, String>? {
-        val q = query.lowercase().replace(Regex("(?:फाइल|फ़ाइल|file|pdf|पीडीएफ|document|डॉक्यूमेंट|वाली|वाला)"), "").trim()
+    private fun findFileUriForShare(ctx: Context, query: String): Triple<Uri, String, String>? {
+        val rawLow = query.trim().lowercase(Locale.ROOT)
+        val wantedExt = when {
+            rawLow.contains("pdf") || rawLow.contains("पीडीएफ") -> ".pdf"
+            rawLow.contains("xlsx") || rawLow.contains("excel") || rawLow.contains("एक्सेल") -> ".xlsx"
+            rawLow.contains("docx") || rawLow.contains("word") -> ".docx"
+            else -> ""
+        }
+        val q = rawLow.replace(Regex("(?:फाइल|फ़ाइल|file|pdf|पीडीएफ|document|डॉक्यूमेंट|excel|एक्सेल|word|वाली|वाला)"), "").trim()
         val proj = arrayOf(
             android.provider.MediaStore.Files.FileColumns._ID,
-            android.provider.MediaStore.MediaColumns.DISPLAY_NAME
+            android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+            android.provider.MediaStore.MediaColumns.MIME_TYPE
         )
         val sort = "${android.provider.MediaStore.MediaColumns.DATE_MODIFIED} DESC"
         val extUri = android.provider.MediaStore.Files.getContentUri("external")
         try {
             ctx.contentResolver.query(extUri, proj, null, null, sort)?.use { c ->
-                var latestFallback: Pair<Uri, String>? = null
                 var count = 0
-                while (c.moveToNext() && count < 250) {
+                while (c.moveToNext() && count < 300) {
                     count++
                     val id = c.getLong(0)
                     val name = c.getString(1)?.trim() ?: continue
+                    val nameLow = name.lowercase(Locale.ROOT)
+                    if (nameLow.startsWith(".pending")) continue
+                    val mime = c.getString(2)?.trim().orEmpty().ifBlank { "*/*" }
                     val u = android.content.ContentUris.withAppendedId(extUri, id)
-                    if (latestFallback == null) latestFallback = u to name
-                    if (q.isEmpty() || q == "latest" || name.lowercase().contains(q)) {
-                        return u to name
+                    val extOk = wantedExt.isEmpty() || nameLow.endsWith(wantedExt)
+                    val isGeneric = rawLow.isBlank() || rawLow == "latest" || rawLow == "recent"
+                    if (extOk && (isGeneric || (q.isEmpty() && wantedExt.isNotEmpty()) || (q.isNotEmpty() && nameLow.contains(q)))) {
+                        return Triple(u, name, mime)
                     }
                 }
-                if (q == "latest" && latestFallback != null) return latestFallback
             }
         } catch (_: Exception) {}
         return null
@@ -3154,13 +3225,40 @@ object MeeraTools {
         val missingQueries = mutableListOf<String>()
 
         for (q in queryParts) {
-            val vaultItem = MeeraFileVault.findFile(ctx, q)
-            val vaultUri = vaultItem?.let { MeeraFileVault.getShareUri(ctx, it, waPkg) }
-            val hit: Triple<Uri, String, String>? = if (vaultItem != null && vaultUri != null) {
-                Triple(vaultUri, vaultItem.name, vaultItem.mimeType.ifBlank { "*/*" })
-            } else {
-                findFileUriForShare(ctx, q)?.let { Triple(it.first, it.second, "*/*") }
+            val isGenericPhoto = MeeraGalleryFinder.isGenericImageQuery(q)
+            val isImageIntent = MeeraGalleryFinder.isLikelyImageQuery(q)
+            val strictVaultItem = MeeraFileVault.findFile(ctx, q, strict = true)
+
+            var hit: Triple<Uri, String, String>? = null
+
+            if (isGenericPhoto) {
+                val newestGallery = MeeraGalleryFinder.queryRecentDeviceImages(ctx, limit = 1).firstOrNull()
+                if (newestGallery != null && (strictVaultItem == null || newestGallery.modifiedMs > strictVaultItem.timestamp + 2000L)) {
+                    MeeraDebugLog.log("WA_FILE", "Picked newer Gallery photo over Vault: ${newestGallery.displayName} (${newestGallery.folder})")
+                    hit = Triple(newestGallery.uri, newestGallery.displayName, newestGallery.mimeType)
+                }
             }
+
+            if (hit == null && strictVaultItem != null) {
+                val vaultUri = MeeraFileVault.getShareUri(ctx, strictVaultItem, waPkg)
+                if (vaultUri != null) {
+                    hit = Triple(vaultUri, strictVaultItem.name, strictVaultItem.mimeType.ifBlank { "*/*" })
+                }
+            }
+
+            if (hit == null && !isGenericPhoto) {
+                hit = findFileUriForShare(ctx, q)
+            }
+
+            if (hit == null && (isImageIntent || !q.contains(".") || q.lowercase(Locale.ROOT).let { it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") || it.endsWith(".webp") })) {
+                val galMatch = MeeraGalleryFinder.findBestMatchingPhoto(ctx, q)
+                if (galMatch != null) {
+                    val photo = galMatch.first
+                    MeeraDebugLog.log("WA_FILE", "Matched Gallery photo for '$q' -> ${photo.displayName} (${galMatch.second})")
+                    hit = Triple(photo.uri, photo.displayName, photo.mimeType)
+                }
+            }
+
             if (hit != null) {
                 val key = hit.first.toString()
                 if (seenUris.add(key)) {
