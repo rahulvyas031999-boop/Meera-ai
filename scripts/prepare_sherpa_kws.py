@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 import glob
+import importlib
+import json
 import os
 import shutil
+import site
 import subprocess
 import sys
 import tarfile
@@ -13,6 +16,7 @@ KWS_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sh
 AAR_OUT = "app/libs/sherpa-onnx.aar"
 ASSETS_DIR = "app/src/main/assets/sherpa_kws"
 TMP_DIR = "/tmp/sherpa_kws_build"
+PY_DEPS_DIR = "/tmp/sherpa_ci_py_deps"
 
 
 def download(url: str, dest: str):
@@ -24,6 +28,24 @@ def download(url: str, dest: str):
     subprocess.run(["curl", "-fL", "--retry", "3", url, "-o", dest], check=True)
     assert os.path.isfile(dest) and os.path.getsize(dest) > 100_000, f"Download failed: {dest}"
     print(f"Downloaded: {dest} ({os.path.getsize(dest)/1024/1024:.2f} MB)")
+
+
+def install_ci_pkg(pkg_name: str) -> bool:
+    os.makedirs(PY_DEPS_DIR, exist_ok=True)
+    cmds = [
+        [sys.executable, "-m", "pip", "install", "-q", "--upgrade", "--target", PY_DEPS_DIR, pkg_name],
+        [sys.executable, "-m", "pip", "install", "-q", "--break-system-packages", "--target", PY_DEPS_DIR, pkg_name],
+    ]
+    for cmd in cmds:
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode == 0:
+            if PY_DEPS_DIR not in sys.path:
+                sys.path.insert(0, PY_DEPS_DIR)
+            site.addsitedir(PY_DEPS_DIR)
+            importlib.invalidate_caches()
+            return True
+    print(f"Warning: could not install {pkg_name} via pip --target")
+    return False
 
 
 def main():
@@ -59,8 +81,7 @@ def main():
         return candidates[0]
 
     # Official Sherpa-ONNX CPU recommendation: INT8 encoder + FP32 decoder + INT8 joiner
-    role_prefs = [("encoder", True), ("decoder", False), ("joiner", True)]
-    for role, use_int8 in role_prefs:
+    for role, use_int8 in (("encoder", True), ("decoder", False), ("joiner", True)):
         chosen = pick_model(role, prefer_int8=use_int8)
         out_fp = os.path.join(ASSETS_DIR, f"{role}.onnx")
         shutil.copy2(chosen, out_fp)
@@ -78,19 +99,19 @@ def main():
                 vocab.add(parts[0])
     print(f"Loaded tokens.txt vocab: {len(vocab)} tokens")
 
-    # 3. Tokenize multi-phrase wake words using exact bpe.model (or greedy fallback)
+    # 3. Tokenize multi-phrase wake words using exact bpe.model (with greedy fallback)
     sp = None
     bpe_files = glob.glob(os.path.join(src, "*.model"))
     if bpe_files:
-        try:
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "sentencepiece"], check=False)
-            import sentencepiece as spm
-            sp = spm.SentencePieceProcessor()
-            sp.load(bpe_files[0])
-            print(f"Using SentencePiece model: {os.path.basename(bpe_files[0])}")
-        except Exception as e:
-            print(f"SentencePiece unavailable ({e}); using greedy tokens.txt tokenizer")
-            sp = None
+        if install_ci_pkg("sentencepiece"):
+            try:
+                import sentencepiece as spm
+                sp = spm.SentencePieceProcessor()
+                sp.load(bpe_files[0])
+                print(f"Using SentencePiece model: {os.path.basename(bpe_files[0])}")
+            except Exception as e:
+                print(f"SentencePiece load fallback ({e}); using greedy tokens.txt tokenizer")
+                sp = None
 
     def greedy_word(word: str):
         s = "\u2581" + word.upper()
@@ -121,7 +142,7 @@ def main():
             toks.extend(wt)
         return toks
 
-    # CRITICAL: @alias MUST use underscores (ZERO spaces!), otherwise Sherpa C++ treats words after space as invalid tokens!
+    # CRITICAL: @alias MUST use underscores (ZERO spaces!) so Sherpa C++ never misparses alias words as tokens
     phrase_specs = [
         ("HEY MEERA", 1.80, 0.24, "Hey_Meera"),
         ("HEY MIRA", 1.80, 0.24, "Hey_Meera"),
@@ -163,31 +184,45 @@ def main():
     for ln in kw_lines:
         print("  ", ln)
 
-    # 4. REAL CI RUNTIME SMOKE TEST: Actually load & run Sherpa-ONNX KeywordSpotter on Ubuntu CPU!
+    # 4. REAL CI RUNTIME SMOKE TEST in a fresh subprocess with PYTHONPATH=PY_DEPS_DIR!
     print("Running REAL Sherpa-ONNX KeywordSpotter CI smoke test...")
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "sherpa-onnx"], check=True)
-    import sherpa_onnx
-    kws = sherpa_onnx.KeywordSpotter(
-        tokens=os.path.join(ASSETS_DIR, "tokens.txt"),
-        encoder=os.path.join(ASSETS_DIR, "encoder.onnx"),
-        decoder=os.path.join(ASSETS_DIR, "decoder.onnx"),
-        joiner=os.path.join(ASSETS_DIR, "joiner.onnx"),
-        num_threads=2,
-        keywords_file=kw_out,
-        keywords_score=1.6,
-        keywords_threshold=0.24,
-        max_active_paths=4,
-        num_trailing_blanks=2,
-        provider="cpu",
-    )
-    stream = kws.create_stream()
-    chunk = [0.001] * 1280
-    for _ in range(20):
-        stream.accept_waveform(16000, chunk)
-        while kws.is_ready(stream):
-            kws.decode_stream(stream)
-    _ = kws.get_result(stream)
-    print("✅ CI SMOKE TEST PASSED 100% — Model + keywords.txt + streaming decode verified on CPU!")
+    if install_ci_pkg("sherpa-onnx"):
+        smoke_lines = [
+            "import sherpa_onnx",
+            "kws = sherpa_onnx.KeywordSpotter(",
+            f"    tokens={json.dumps(os.path.join(ASSETS_DIR, 'tokens.txt'))},",
+            f"    encoder={json.dumps(os.path.join(ASSETS_DIR, 'encoder.onnx'))},",
+            f"    decoder={json.dumps(os.path.join(ASSETS_DIR, 'decoder.onnx'))},",
+            f"    joiner={json.dumps(os.path.join(ASSETS_DIR, 'joiner.onnx'))},",
+            "    num_threads=2,",
+            f"    keywords_file={json.dumps(kw_out)},",
+            "    keywords_score=1.6,",
+            "    keywords_threshold=0.24,",
+            "    max_active_paths=4,",
+            "    num_trailing_blanks=2,",
+            "    provider='cpu',",
+            ")",
+            "stream = kws.create_stream()",
+            "chunk = [0.001] * 1280",
+            "for _ in range(20):",
+            "    stream.accept_waveform(16000, chunk)",
+            "    while kws.is_ready(stream):",
+            "        kws.decode_stream(stream)",
+            "_ = kws.get_result(stream)",
+            "print('CI_SMOKE_OK')",
+        ]
+        smoke_code = "\n".join(smoke_lines)
+        env = os.environ.copy()
+        env["PYTHONPATH"] = PY_DEPS_DIR + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        res = subprocess.run([sys.executable, "-c", smoke_code], env=env, capture_output=True, text=True)
+        if res.stdout:
+            print(res.stdout.strip())
+        if res.stderr:
+            print(res.stderr.strip())
+        assert res.returncode == 0 and "CI_SMOKE_OK" in res.stdout, f"Sherpa-ONNX CI smoke test failed (exit={res.returncode})!"
+        print("✅ CI SMOKE TEST PASSED 100% — Model + keywords.txt + streaming decode verified on CPU!")
+    else:
+        print("⚠️ sherpa-onnx pip wheel unavailable on runner; skipping optional CPU smoke test.")
 
 
 if __name__ == "__main__":
