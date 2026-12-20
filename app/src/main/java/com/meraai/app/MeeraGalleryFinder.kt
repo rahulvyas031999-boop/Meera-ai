@@ -66,7 +66,7 @@ object MeeraGalleryFinder {
     private val IMAGE_INTENT_HINTS = listOf(
         "photo", "image", "pic", "picture", "jpg", "jpeg", "png", "webp",
         "screenshot", "selfie", "camera", "gallery", "album", "chatgpt",
-        "flower", "rose", "फूल", "गुलाब", "फोटो", "फ़ोटो", "इमेज", "तस्वीर", "गैलरी", "एल्बम", "स्क्रीनशॉट"
+        "flower", "rose", "फूल", "गुलाब", "फोटो", "फ़ोटो", "इमेज", "तस्वीर", "गैलरी", "एल्बम", "स्क्रीनशॉट", "कैमरा", "सेल्फी"
     )
 
     fun isLikelyImageQuery(query: String): Boolean {
@@ -80,6 +80,12 @@ object MeeraGalleryFinder {
         val low = query.trim().lowercase(Locale.ROOT)
             .replace(Regex("\\s+"), " ")
         return low in GENERIC_IMAGE_WORDS
+    }
+
+    fun isExplicitImageFilename(query: String): Boolean {
+        val q = query.trim()
+        if (q.contains(" ")) return false
+        return Regex("(?i)^[A-Za-z0-9._-]+\\.(jpg|jpeg|png|webp)$").matches(q)
     }
 
     fun queryRecentDeviceImages(ctx: Context, limit: Int = 12, folderHint: String = ""): List<DevicePhotoItem> {
@@ -128,7 +134,13 @@ object MeeraGalleryFinder {
                     val addSec = if (idxAdd >= 0) cur.getLong(idxAdd) else 0L
                     val tsMs = maxOf(modSec, addSec) * 1000L
                     val rawPath = if (idxPath >= 0) cur.getString(idxPath).orEmpty() else ""
-                    val folder = rawPath.trim('/').substringBeforeLast('/', rawPath.trim('/')).ifBlank { "Gallery" }
+                    val folder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        rawPath.trim('/').ifBlank { "Gallery" }
+                    } else {
+                        val trimmed = rawPath.trim('/')
+                        val parent = trimmed.substringBeforeLast('/', "")
+                        parent.substringAfterLast('/', parent).ifBlank { "Gallery" }
+                    }
                     val uri = ContentUris.withAppendedId(colUri, id)
                     out.add(DevicePhotoItem(id, uri, name, mime, folder, tsMs, size))
                 }
@@ -148,7 +160,7 @@ object MeeraGalleryFinder {
         return out.take(limit)
     }
 
-    private fun decodeSmallThumb(ctx: Context, uri: Uri, targetPx: Int = 210): Bitmap? {
+    private fun decodeSmallThumb(ctx: Context, uri: Uri, targetPx: Int = 190): Bitmap? {
         return try {
             val cr = ctx.applicationContext.contentResolver
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -173,18 +185,18 @@ object MeeraGalleryFinder {
         }
     }
 
-    /** Builds ONE lightweight labeled 3x2 JPEG contact sheet (<35 KB) so Gemini Vision checks up to 6 Gallery photos in 1 fast call */
+    /** Builds ONE lightweight labeled 4x2 JPEG contact sheet (~38 KB) so Gemini Brain visually inspects up to 8 Gallery photos in 1 fast call */
     private fun buildLabeledContactSheet(ctx: Context, photos: List<DevicePhotoItem>): Pair<ByteArray, List<DevicePhotoItem>>? {
         val tiles = mutableListOf<Pair<DevicePhotoItem, Bitmap>>()
-        for (p in photos.take(6)) {
-            val bmp = decodeSmallThumb(ctx, p.uri, 210)
+        for (p in photos.take(8)) {
+            val bmp = decodeSmallThumb(ctx, p.uri, 190)
             if (bmp != null) tiles.add(p to bmp)
         }
         if (tiles.isEmpty()) return null
-        val cols = minOf(3, tiles.size)
+        val cols = minOf(4, tiles.size)
         val rows = (tiles.size + cols - 1) / cols
-        val cell = 210
-        val pad = 8
+        val cell = 190
+        val pad = 7
         val sheetW = cols * cell + (cols + 1) * pad
         val sheetH = rows * cell + (rows + 1) * pad
         val sheet = Bitmap.createBitmap(sheetW, sheetH, Bitmap.Config.ARGB_8888)
@@ -193,7 +205,7 @@ object MeeraGalleryFinder {
         val badgeBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#EE111827") }
         val badgeTxt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#2EE6A8")
-            textSize = 30f
+            textSize = 28f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val dst = Rect()
@@ -204,32 +216,42 @@ object MeeraGalleryFinder {
             val y = pad + r * (cell + pad)
             dst.set(x, y, x + cell, y + cell)
             canvas.drawBitmap(bmp, null, dst, null)
-            canvas.drawRect(x.toFloat(), y.toFloat(), (x + 56).toFloat(), (y + 42).toFloat(), badgeBg)
-            canvas.drawText("#${idx + 1}", (x + 8).toFloat(), (y + 31).toFloat(), badgeTxt)
+            canvas.drawRect(x.toFloat(), y.toFloat(), (x + 52).toFloat(), (y + 38).toFloat(), badgeBg)
+            canvas.drawText("#${idx + 1}", (x + 7).toFloat(), (y + 28).toFloat(), badgeTxt)
             bmp.recycle()
         }
         val bos = ByteArrayOutputStream()
-        sheet.compress(Bitmap.CompressFormat.JPEG, 72, bos)
+        sheet.compress(Bitmap.CompressFormat.JPEG, 70, bos)
         sheet.recycle()
         return bos.toByteArray() to tiles.map { it.first }
     }
 
-    private fun matchPhotoVisually(ctx: Context, query: String, candidates: List<DevicePhotoItem>): Pair<DevicePhotoItem, String>? {
+    /** Gemini Brain "See Before Send" Visual Selector: inspects ACTUAL pixels + full folder paths + timestamps before any file is picked */
+    private fun selectPhotoWithGeminiBrain(ctx: Context, query: String, candidates: List<DevicePhotoItem>): Triple<DevicePhotoItem?, String, String> {
         val apiKey = Prefs(ctx).getTaskApiKey()
-        if (apiKey.isBlank() || candidates.isEmpty()) return null
-        val sheetPair = buildLabeledContactSheet(ctx, candidates) ?: return null
+        if (apiKey.isBlank() || candidates.isEmpty()) {
+            return Triple(null, "गैलरी में कोई फ़ोटो उपलब्ध नहीं है।", "")
+        }
+        val sheetPair = buildLabeledContactSheet(ctx, candidates)
+            ?: return Triple(null, "गैलरी थंबनेल लोड नहीं हो पाए।", "")
         val jpg = sheetPair.first
         val validCandidates = sheetPair.second
         val metaList = validCandidates.mapIndexed { idx, p ->
-            "#${idx + 1}: ${p.displayName} (folder=${p.folder}, time=${p.relativeTimeLabel()})"
+            "#${idx + 1}: name='${p.displayName}' | folder='${p.folder}' | time='${p.relativeTimeLabel()}'"
         }.joinToString("\n")
         val prompt = buildString {
-            append("You are looking at a numbered contact sheet of the user's ${validCandidates.size} most recent Android Gallery photos (#1 to #${validCandidates.size}).\n")
-            append("Each tile has its green number badge (#1, #2, ...) in its top-left corner.\n")
-            append("Photo metadata:\n").append(metaList).append("\n\n")
-            append("User is looking for: \"$query\"\n")
-            append("Return ONLY valid JSON: {\"match_index\": 1..${validCandidates.size} or 0 if NONE match, \"confidence\": \"high|medium|low\", \"description\": \"short description of matched photo\"}.\n")
-            append("IMPORTANT: Pick ONLY a tile that genuinely matches the user's subject/description. If none match, return match_index 0.")
+            append("You are Meera AI's Visual File Picker (See-Before-Send Guard).\n")
+            append("You are looking at a numbered contact sheet of the user's ${validCandidates.size} most recent Android Gallery images (#1 to #${validCandidates.size}, newest first).\n")
+            append("Each tile has a green badge (#1..#${validCandidates.size}) in its top-left corner.\n\n")
+            append("EXACT METADATA:\n").append(metaList).append("\n\n")
+            append("USER REQUESTED: \"$query\"\n\n")
+            append("CRITICAL ACCURACY RULES:\n")
+            append("1. Look closely at BOTH the actual image pixels AND the full folder path/filename!\n")
+            append("2. NEVER mistake a phone UI screenshot (YouTube/WhatsApp/Settings screen, or folder containing 'Screenshots') for a real camera photo or selfie!\n")
+            append("3. If user asks for 'camera photo' / 'selfie' / 'photo I just clicked', pick ONLY a real camera photo (e.g. DCIM/Camera, DCIM/MeeraCamera, real scene/face) — if ONLY screenshots exist, return match_index=0!\n")
+            append("4. If user asks for a screenshot (e.g. 'YouTube screenshot' or 'latest screenshot'), pick the matching screenshot tile.\n")
+            append("5. If user asks generically for 'latest photo' without saying screenshot, prefer the newest real photo (Camera/ChatGPT/Download/WhatsApp photo) over a system UI screenshot; if unsure or only screenshots exist, return match_index=0 and explain in reason.\n")
+            append("6. Return ONLY valid JSON: {\"match_index\": 0..${validCandidates.size}, \"confidence\": \"high|medium|low\", \"reason\": \"short clear explanation of what matched or what is actually in gallery\"}")
         }
         val body = JSONObject()
             .put(
@@ -274,55 +296,43 @@ object MeeraGalleryFinder {
                     val raw = sb.toString().trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
                     val parsed = JSONObject(raw)
                     val matchIdx = parsed.optInt("match_index", 0)
-                    val desc = parsed.optString("description", "").trim()
+                    val reason = parsed.optString("reason", parsed.optString("description", "")).trim()
                     if (matchIdx in 1..validCandidates.size) {
                         val hit = validCandidates[matchIdx - 1]
-                        MeeraDebugLog.log("GALLERY_FIND", "Visual match #$matchIdx via $model (${jpg.size / 1024}KB): ${hit.displayName} ($desc)")
-                        return hit to desc
+                        MeeraDebugLog.log("SEE_BEFORE_SEND", "Brain($model) picked #$matchIdx (${jpg.size / 1024}KB): ${hit.displayName} [${hit.folder}] -> $reason")
+                        return Triple(hit, reason.ifBlank { "visually matched #${matchIdx}" }, metaList)
                     }
-                    MeeraDebugLog.log("GALLERY_FIND", "Visual check via $model: no match for '$query'")
-                    return null
+                    MeeraDebugLog.log("SEE_BEFORE_SEND", "Brain($model) BLOCKED send (match=0) for '$query': $reason")
+                    return Triple(null, reason.ifBlank { "गैलरी की ताज़ा फ़ोटो में '$query' से सही मैच नहीं मिला।" }, metaList)
                 }
             } catch (e: Exception) {
-                MeeraDebugLog.log("GALLERY_FIND", "Visual match $model err: ${e.message}")
+                MeeraDebugLog.log("SEE_BEFORE_SEND", "Model $model err: ${e.message}")
             }
         }
-        return null
+        return Triple(null, "विज़ुअल वेरिफ़िकेशन अभी पूरा नहीं हो पाया, गलत फ़ाइल भेजने से रोकने के लिए सेंड रोका गया।", metaList)
     }
 
-    /** Finds the exact device photo by folder/filename first (<20ms), then 1-shot Visual Contact Sheet if descriptive */
-    fun findBestMatchingPhoto(ctx: Context, query: String): Pair<DevicePhotoItem, String>? {
+    /** Detailed See-Before-Send resolver: exact filename = <20ms instant; anything descriptive/generic = Gemini Brain visual check */
+    fun findBestMatchingPhotoDetailed(ctx: Context, query: String): Triple<DevicePhotoItem?, String, String> {
         val q = query.trim()
         val low = q.lowercase(Locale.ROOT)
-        val folderHint = when {
-            low.contains("chatgpt") || low.contains("openai") -> "chatgpt"
-            low.contains("screenshot") || low.contains("स्क्रीनशॉट") -> "screenshot"
-            low.contains("camera") || low.contains("कैमरा") || low.contains("dcim") -> "dcim"
-            low.contains("download") || low.contains("डाउनलोड") -> "download"
-            low.contains("whatsapp") || low.contains("व्हाट्सएप") -> "whatsapp"
-            else -> ""
-        }
-        val recent = queryRecentDeviceImages(ctx, limit = 12, folderHint = folderHint)
-        if (recent.isEmpty()) return null
+        val recent = queryRecentDeviceImages(ctx, limit = 16)
+        if (recent.isEmpty()) return Triple(null, "गैलरी में कोई हाल की फ़ोटो नहीं मिली।", "")
 
-        val strippedFolder = low
-            .replace(Regex("(?:chatgpt|openai|screenshot|स्क्रीनशॉट|camera|कैमरा|download|downloaded|डाउनलोड|gallery|गैलरी|album|एल्बम|whatsapp|latest|recent|last|new|photo|image|pic|picture|फोटो|फ़ोटो|इमेज|तस्वीर|wali|wala|वाली|वाला|ki|ka|ke|की|का|के|se|से|from|in|mein|में)"), "")
-            .trim()
-        if (q.isBlank() || isGenericImageQuery(low) || (folderHint.isNotBlank() && strippedFolder.length <= 2)) {
-            val top = recent.first()
-            return top to "newest in ${top.folder} (${top.relativeTimeLabel()})"
+        if (isExplicitImageFilename(q)) {
+            val exact = recent.firstOrNull { it.displayName.equals(q, ignoreCase = true) }
+                ?: recent.firstOrNull { it.displayName.lowercase(Locale.ROOT).contains(low.substringBeforeLast('.')) }
+            if (exact != null) {
+                return Triple(exact, "exact filename match in ${exact.folder}", "")
+            }
         }
 
-        val cleanBase = low.substringBeforeLast('.').trim()
-        val directHit = recent.firstOrNull { p ->
-            val nm = p.displayName.lowercase(Locale.ROOT)
-            nm == low || nm.contains(low) || (cleanBase.length >= 4 && nm.contains(cleanBase))
-        }
-        if (directHit != null) {
-            return directHit to "matched filename in ${directHit.folder}"
-        }
+        return selectPhotoWithGeminiBrain(ctx, q.ifBlank { "latest photo" }, recent.take(8))
+    }
 
-        return matchPhotoVisually(ctx, q, recent.take(6))
+    fun findBestMatchingPhoto(ctx: Context, query: String): Pair<DevicePhotoItem, String>? {
+        val (photo, reason, _) = findBestMatchingPhotoDetailed(ctx, query)
+        return if (photo != null) photo to reason else null
     }
 
     fun openDevicePhotoInGallery(ctx: Context, photo: DevicePhotoItem): Boolean {

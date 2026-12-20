@@ -2494,8 +2494,30 @@ object MeeraTools {
             return false
         }
 
-        try { Thread.sleep(900) } catch (_: Exception) {}
-        MeeraDebugLog.log("OPEN_APP", "ASLI foreground app=${svc.getActivePackage()}")
+        var curPkg = beforePkg
+        for (i in 1..6) {
+            try { Thread.sleep(350) } catch (_: Exception) {}
+            curPkg = svc.getActivePackage().orEmpty()
+            if (curPkg.isNotBlank() && curPkg != beforePkg && curPkg != ownPkg) {
+                MeeraDebugLog.log("OPEN_APP", "VERIFIED switch $beforePkg -> $curPkg (${i * 350}ms)")
+                return true
+            }
+        }
+        if (curPkg == beforePkg) {
+            MeeraDebugLog.log("OPEN_APP", "Vivo app-switch retry: stuck on $beforePkg -> Home + relaunch '$rawName'")
+            svc.performSystemAction("home")
+            try { Thread.sleep(450) } catch (_: Exception) {}
+            try { openAppByNameInner(ctx, rawName) } catch (_: Exception) {}
+            for (i in 1..4) {
+                try { Thread.sleep(400) } catch (_: Exception) {}
+                curPkg = svc.getActivePackage().orEmpty()
+                if (curPkg.isNotBlank() && curPkg != beforePkg && curPkg != ownPkg) {
+                    MeeraDebugLog.log("OPEN_APP", "VERIFIED after app-switch retry: $curPkg")
+                    return true
+                }
+            }
+        }
+        MeeraDebugLog.log("OPEN_APP", "ASLI foreground app=$curPkg")
         return true
     }
 
@@ -3329,39 +3351,42 @@ object MeeraTools {
         val resolvedList = mutableListOf<Triple<Uri, String, String>>()
         val seenUris = mutableSetOf<String>()
         val missingQueries = mutableListOf<String>()
+        var blockReason = ""
 
         for (q in queryParts) {
             val isGenericPhoto = MeeraGalleryFinder.isGenericImageQuery(q)
             val isImageIntent = MeeraGalleryFinder.isLikelyImageQuery(q)
+            val isExplicitFile = MeeraGalleryFinder.isExplicitImageFilename(q) || Regex("(?i)\\.(xlsx|xls|pdf|docx|doc|csv|txt|wav|mp3)$").containsMatchIn(q)
             val strictVaultItem = MeeraFileVault.findFile(ctx, q, strict = true)
 
             var hit: Triple<Uri, String, String>? = null
 
-            if (isGenericPhoto) {
-                val newestGallery = MeeraGalleryFinder.queryRecentDeviceImages(ctx, limit = 1).firstOrNull()
-                if (newestGallery != null && (strictVaultItem == null || newestGallery.modifiedMs > strictVaultItem.timestamp + 2000L)) {
-                    MeeraDebugLog.log("WA_FILE", "Picked newer Gallery photo over Vault: ${newestGallery.displayName} (${newestGallery.folder})")
-                    hit = Triple(newestGallery.uri, newestGallery.displayName, newestGallery.mimeType)
-                }
-            }
-
-            if (hit == null && strictVaultItem != null) {
+            if (strictVaultItem != null && (isExplicitFile || strictVaultItem.kind != "IMAGE")) {
                 val vaultUri = MeeraFileVault.getShareUri(ctx, strictVaultItem, waPkg)
                 if (vaultUri != null) {
                     hit = Triple(vaultUri, strictVaultItem.name, strictVaultItem.mimeType.ifBlank { "*/*" })
                 }
             }
 
-            if (hit == null && !isGenericPhoto) {
+            if (hit == null && (isExplicitFile || (!isGenericPhoto && !isImageIntent))) {
                 hit = findFileUriForShare(ctx, q)
             }
 
-            if (hit == null && (isImageIntent || !q.contains(".") || q.lowercase(Locale.ROOT).let { it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") || it.endsWith(".webp") })) {
-                val galMatch = MeeraGalleryFinder.findBestMatchingPhoto(ctx, q)
-                if (galMatch != null) {
-                    val photo = galMatch.first
-                    MeeraDebugLog.log("WA_FILE", "Matched Gallery photo for '$q' -> ${photo.displayName} (${galMatch.second})")
+            if (hit == null && (isGenericPhoto || isImageIntent || !q.contains(".") || q.lowercase(Locale.ROOT).let { it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") || it.endsWith(".webp") })) {
+                val (photo, reason, _) = MeeraGalleryFinder.findBestMatchingPhotoDetailed(ctx, q)
+                if (photo != null) {
+                    MeeraDebugLog.log("WA_FILE", "See-Before-Send VERIFIED '$q' -> ${photo.displayName} [${photo.folder}] ($reason)")
                     hit = Triple(photo.uri, photo.displayName, photo.mimeType)
+                } else if (reason.isNotBlank()) {
+                    blockReason = reason
+                }
+            }
+
+            if (hit == null && isGenericPhoto && strictVaultItem != null && strictVaultItem.kind == "IMAGE" &&
+                (System.currentTimeMillis() - strictVaultItem.timestamp) < 3 * 60_000L) {
+                val vaultUri = MeeraFileVault.getShareUri(ctx, strictVaultItem, waPkg)
+                if (vaultUri != null) {
+                    hit = Triple(vaultUri, strictVaultItem.name, strictVaultItem.mimeType.ifBlank { "image/jpeg" })
                 }
             }
 
@@ -3376,10 +3401,15 @@ object MeeraTools {
         }
 
         if (resolvedList.isEmpty()) {
+            val hiReason = if (blockReason.isNotBlank()) {
+                "मैंने गैलरी चेक की लेकिन गलत फ़ाइल भेजने से रोक दिया — $blockReason। क्या मैं अभी नई फ़ोटो खींचकर भेज दूँ?"
+            } else {
+                "मुझे फोन या Shared Vault में '$fileQuery' से मैच करती सही फाइल नहीं मिली। कृपया बताइए कौन सी फ़ाइल भेजनी है?"
+            }
             return ToolExecutionResult(
                 true, "send_file_on_whatsapp",
-                "मुझे फोन या Shared Vault में '$fileQuery' नाम की कोई फाइल नहीं मिली। कृपया फाइल का नाम चेक करें या पहले 📎 से अटैच करें।",
-                "FAILED: File matching '$fileQuery' not found in Vault or MediaStore."
+                hiReason,
+                "FAILED_SEE_BEFORE_SEND: No verified match for '$fileQuery'. Reason: ${blockReason.ifBlank { "not found" }}. Do NOT claim sent — ask Rahul honestly."
             )
         }
 

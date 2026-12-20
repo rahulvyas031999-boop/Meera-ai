@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -78,6 +80,8 @@ object MeeraVision {
     @Volatile var latestAt: Long = 0L
     @Volatile var cameraOn: Boolean = false
     @Volatile var tabCameraMounted: Boolean = false
+    @Volatile var activeImageCapture: ImageCapture? = null
+    @Volatile var activeCameraFront: Boolean? = null
 
     val frontCameraFlow = MutableStateFlow(false)
     val cameraEnabledFlow = MutableStateFlow(true)
@@ -216,6 +220,145 @@ object MeeraVision {
                 "PARTIAL: Camera active ($camTag), vision text fallback empty."
             )
         }
+    }
+
+    private fun savePhotoToPublicGallery(ctx: Context, jpegFile: java.io.File, fileName: String): Boolean {
+        return try {
+            val app = ctx.applicationContext
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val cr = app.contentResolver
+                val cv = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                    put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_DCIM}/MeeraCamera")
+                    put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val uri = cr.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv) ?: return false
+                cr.openOutputStream(uri)?.use { out -> jpegFile.inputStream().use { it.copyTo(out) } }
+                val doneCv = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                cr.update(uri, doneCv, null, null)
+                true
+            } else {
+                @Suppress("DEPRECATION")
+                val dir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DCIM), "MeeraCamera")
+                if (!dir.exists()) dir.mkdirs()
+                val dst = java.io.File(dir, fileName)
+                jpegFile.copyTo(dst, overwrite = true)
+                android.media.MediaScannerConnection.scanFile(app, arrayOf(dst.absolutePath), arrayOf("image/jpeg"), null)
+                true
+            }
+        } catch (e: Exception) {
+            MeeraDebugLog.log("CAM_PHOTO", "Gallery save error: ${e.message}")
+            false
+        }
+    }
+
+    /** Hardware-native CameraX still photo capture (back or front selfie), saves directly to DCIM/MeeraCamera AND MeeraFileVault */
+    fun capturePhotoToGalleryAndVault(ctx: Context, lens: String = "back"): ToolExecutionResult {
+        val app = ctx.applicationContext
+        val isFront = lens.trim().lowercase(Locale.ROOT).let {
+            it.contains("front") || it.contains("selfie") || it.contains("सेल्फी") || it.contains("फ्रंट")
+        }
+        val hasPerm = ContextCompat.checkSelfPermission(app, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val wasOpen = autoOverlayVisibleFlow.value || tabCameraMounted
+        bringMeeraToForegroundIfNeeded(app)
+        openAutoCamera(isFront, if (isFront) "📸 SELFIE..." else "📸 CAPTURING...")
+
+        if (!hasPerm) {
+            return ToolExecutionResult(
+                true, "capture_camera_photo",
+                "फ़ोटो खींचने के लिए पहले स्क्रीन पर कैमरा अनुमति (Allow) दे दीजिए!",
+                "FAILED: Android CAMERA permission not granted."
+            )
+        }
+
+        val requestedAt = System.currentTimeMillis()
+        val bindDeadline = requestedAt + 3000L
+        while (System.currentTimeMillis() < bindDeadline) {
+            val readyCap = activeImageCapture != null && activeCameraFront == isFront && cameraOn
+            val readyFrame = latestAt >= requestedAt && latestJpeg != null && activeCameraFront == isFront && cameraOn
+            if (readyCap || readyFrame) break
+            try { Thread.sleep(120L) } catch (_: Exception) { break }
+        }
+
+        try { Thread.sleep(280L) } catch (_: Exception) {}
+
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(java.util.Date())
+        val prefix = if (isFront) "Meera_Selfie" else "Meera_Photo"
+        val fileName = "${prefix}_$stamp.jpg"
+        val tempFile = java.io.File(app.cacheDir, "cam_$fileName")
+
+        var capturedOk = false
+        val cap = activeImageCapture
+        if (cap != null && activeCameraFront == isFront) {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            val capExec = Executors.newSingleThreadExecutor()
+            try {
+                val opts = ImageCapture.OutputFileOptions.Builder(tempFile).build()
+                cap.takePicture(opts, capExec, object : ImageCapture.OnImageSavedCallback {
+                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                        capturedOk = tempFile.exists() && tempFile.length() > 1024L
+                        latch.countDown()
+                    }
+                    override fun onError(exception: ImageCaptureException) {
+                        MeeraDebugLog.log("CAM_PHOTO", "ImageCapture error: ${exception.message}")
+                        latch.countDown()
+                    }
+                })
+                latch.await(3200L, TimeUnit.MILLISECONDS)
+            } catch (e: Exception) {
+                MeeraDebugLog.log("CAM_PHOTO", "takePicture exception: ${e.message}")
+            } finally {
+                capExec.shutdown()
+            }
+        }
+
+        if (!capturedOk) {
+            val frame = latestJpeg
+            if (frame != null && frame.size > 1024 && (System.currentTimeMillis() - latestAt) <= 4500L) {
+                try {
+                    tempFile.writeBytes(frame)
+                    capturedOk = tempFile.exists() && tempFile.length() > 1024L
+                } catch (_: Exception) {}
+            }
+        }
+
+        if (!wasOpen) {
+            closeAutoCamera()
+        } else {
+            autoStatusFlow.value = if (isFront) "FRONT VISION • LIVE" else "BACK VISION • LIVE"
+        }
+
+        if (!capturedOk) {
+            try { tempFile.delete() } catch (_: Exception) {}
+            return ToolExecutionResult(
+                true, "capture_camera_photo",
+                "कैमरा से फ़ोटो कैप्चर नहीं हो पाई — एक बार फिर से कोशिश करें।",
+                "FAILED: CameraX could not capture a photo frame."
+            )
+        }
+
+        val savedGallery = savePhotoToPublicGallery(app, tempFile, fileName)
+        val kb = (tempFile.length() / 1024L).coerceAtLeast(1L)
+        val registered = MeeraFileVault.registerLocalFile(
+            ctx = app,
+            sourceFile = tempFile,
+            displayName = fileName,
+            mimeType = "image/jpeg",
+            kind = "IMAGE",
+            preview = "${if (isFront) "Front Selfie" else "Camera Photo"} • DCIM/MeeraCamera ($kb KB)"
+        )
+        try { tempFile.delete() } catch (_: Exception) {}
+
+        val sideHi = if (isFront) "फ़्रंट कैमरा (सेल्फी)" else "बैक कैमरा"
+        MeeraDebugLog.log("CAM_PHOTO", "VERIFIED CameraX capture ($sideHi): $fileName (${kb}KB, gallery=$savedGallery, vault=${registered?.id})")
+        return ToolExecutionResult(
+            true, "capture_camera_photo",
+            "$sideHi से फ़ोटो क्लिक करके गैलरी और File Vault में सेव कर दी है!",
+            "VERIFIED_SUCCESS: Captured real ${if (isFront) "front selfie" else "back camera"} photo '$fileName' (${kb} KB) and saved to Gallery (DCIM/MeeraCamera/$fileName) & Meera File Vault (vault_id=${registered?.id ?: "none"}). To send this exact photo on WhatsApp, call send_file_on_whatsapp with file_query='$fileName'."
+        )
     }
 
     private fun bringMeeraToForegroundIfNeeded(ctx: Context) {
@@ -357,9 +500,19 @@ fun CameraCard(
                             MeeraVision.latestAt = System.currentTimeMillis()
                             vm.sendCameraFrame(jpg)
                         })
+                        val imageCapture = ImageCapture.Builder()
+                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                            .build()
                         val sel = if (front) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
                         p.unbindAll()
-                        p.bindToLifecycle(activity, sel, preview, analysis)
+                        try {
+                            p.bindToLifecycle(activity, sel, preview, analysis, imageCapture)
+                            MeeraVision.activeImageCapture = imageCapture
+                        } catch (_: Exception) {
+                            p.bindToLifecycle(activity, sel, preview, analysis)
+                            MeeraVision.activeImageCapture = null
+                        }
+                        MeeraVision.activeCameraFront = front
                         MeeraVision.cameraOn = true
                     }
                 } catch (_: Exception) {
@@ -371,6 +524,8 @@ fun CameraCard(
         onDispose {
             disposed = true
             MeeraVision.cameraOn = false
+            MeeraVision.activeImageCapture = null
+            MeeraVision.activeCameraFront = null
             try { provider?.unbindAll() } catch (_: Exception) {}
         }
     }

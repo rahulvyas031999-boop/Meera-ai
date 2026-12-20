@@ -255,98 +255,12 @@ object MeeraCommandChain {
         }
     }
 
-    /** 3. Native Camera Photo Capture Tool (opens phone's default Camera, taps shutter, verifies saved MediaStore image) */
+    /** 3. Hardware-Native CameraX Capture (front/back lens, zero OEM shutter-tap guessing, saves to Gallery + Vault!) */
     fun captureCameraPhoto(ctx: Context, lens: String = "back"): ToolExecutionResult {
-        val app = ctx.applicationContext
-        val svc = MeeraAccessibilityService.instance
-        val beforeNewest = MeeraGalleryFinder.queryRecentDeviceImages(app, limit = 1).firstOrNull()
-        val beforeId = beforeNewest?.id ?: -1L
-        val beforeTs = beforeNewest?.modifiedMs ?: 0L
-        val isFront = lens.trim().lowercase(Locale.ROOT).let { it.contains("front") || it.contains("selfie") || it.contains("सेल्फी") || it.contains("फ्रंट") }
-
-        return try {
-            val camIntent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                if (isFront) {
-                    putExtra("android.intent.extras.CAMERA_FACING", 1)
-                    putExtra("android.intent.extras.LENS_FACING_FRONT", 1)
-                    putExtra("android.intent.extra.USE_FRONT_CAMERA", true)
-                } else {
-                    putExtra("android.intent.extras.CAMERA_FACING", 0)
-                    putExtra("android.intent.extras.LENS_FACING_BACK", 1)
-                }
-            }
-            app.startActivity(camIntent)
-            try { Thread.sleep(1600L) } catch (_: Exception) {}
-
-            var shutterTapped = false
-            if (svc != null) {
-                val screenDump = svc.readScreenElements(80)
-                val shutterHints = listOf(
-                    "shutter", "take photo", "take picture", "capture", "photo_btn",
-                    "shutter_button", "capture_button", "camera_shutter", "फोटो लें", "शटर"
-                )
-                val hitLine = screenDump.lines().firstOrNull { ln ->
-                    val low = ln.lowercase(Locale.ROOT)
-                    ln.startsWith("#") && shutterHints.any { low.contains(it) } && !low.contains("video") && !low.contains("switch")
-                }
-                if (hitLine != null) {
-                    val idNum = Regex("^#(\\d+)").find(hitLine)?.groupValues?.get(1)?.toIntOrNull()
-                    if (idNum != null) {
-                        shutterTapped = svc.tapElementById(idNum)
-                        MeeraDebugLog.log("CAM_PHOTO", "Tapped shutter element #$idNum ($shutterTapped)")
-                    }
-                }
-                if (!shutterTapped) {
-                    val dm = app.resources.displayMetrics
-                    val sx = dm.widthPixels * 0.50f
-                    val sy = dm.heightPixels * 0.855f
-                    shutterTapped = svc.tapCoordinates(sx, sy)
-                    MeeraDebugLog.log("CAM_PHOTO", "Tapped fallback shutter coords ($sx, $sy) -> $shutterTapped")
-                }
-            }
-
-            var capturedPhoto: DevicePhotoItem? = null
-            val deadline = System.currentTimeMillis() + 2600L
-            while (System.currentTimeMillis() < deadline) {
-                try { Thread.sleep(400L) } catch (_: Exception) { break }
-                val latest = MeeraGalleryFinder.queryRecentDeviceImages(app, limit = 1).firstOrNull()
-                if (latest != null && (latest.id != beforeId || latest.modifiedMs > beforeTs)) {
-                    capturedPhoto = latest
-                    break
-                }
-            }
-
-            if (capturedPhoto != null) {
-                ToolExecutionResult(
-                    true, "capture_camera_photo",
-                    "फ़ोटो क्लिक करके गैलरी में सेव कर दी है!",
-                    "VERIFIED_SUCCESS: Captured and saved new camera photo '${capturedPhoto.displayName}' (folder=${capturedPhoto.folder})."
-                )
-            } else if (shutterTapped) {
-                ToolExecutionResult(
-                    true, "capture_camera_photo",
-                    "कैमरा खोलकर शटर दबा दिया है — फ़ोटो सेव हो रही है।",
-                    "PARTIAL: Opened Camera and tapped shutter, but MediaStore index did not report the new file within 2.6s."
-                )
-            } else {
-                ToolExecutionResult(
-                    true, "capture_camera_photo",
-                    "कैमरा खुल गया है, पर शटर बटन क्लिक करने के लिए Accessibility चालू होना ज़रूरी है।",
-                    "PARTIAL: Camera opened, shutter could not be tapped (Accessibility unavailable)."
-                )
-            }
-        } catch (e: Exception) {
-            MeeraDebugLog.log("CAM_PHOTO", "Error: ${e.message}")
-            ToolExecutionResult(
-                true, "capture_camera_photo",
-                "कैमरा से फ़ोटो लेने में दिक्कत आई: ${e.message}",
-                "FAILED: capture_camera_photo error -> ${e.message}"
-            )
-        }
+        return MeeraVision.capturePhotoToGalleryAndVault(ctx, lens)
     }
 
-    /** 4. Bixby-Style Sequential Multi-Command Chain Executor with Floating Live Checklist Overlay */
+    /** 4. Bixby-Style Sequential Multi-Command Chain Executor with Strict Honest Verification */
     fun executeCommandChain(ctx: Context, title: String, stepsArr: JSONArray): ToolExecutionResult {
         val app = ctx.applicationContext
         val parsed = mutableListOf<Triple<String, String, JSONObject>>()
@@ -397,20 +311,20 @@ object MeeraCommandChain {
                     ToolExecutionResult(true, toolName, "एरर: ${e.message}", "ERROR: ${e.message}")
                 }
                 val raw = stepRes.rawDataForAi
-                val stepOk = raw.startsWith("VERIFIED_SUCCESS") || raw.startsWith("SUCCESS") || raw.startsWith("STARTED_IN_BACKGROUND") || raw.startsWith("PARTIAL")
+                val stepOk = raw.startsWith("VERIFIED_SUCCESS") || raw.startsWith("SUCCESS") || raw.startsWith("STARTED_IN_BACKGROUND")
                 if (stepOk) okCount++
                 liveStatuses[idx] = liveStatuses[idx].copy(
                     status = if (stepOk) "DONE" else "FAILED",
-                    detail = raw.take(90)
+                    detail = raw.take(120)
                 )
                 updateOverlay(chainTitle, liveStatuses, active = true)
-                proofLines.add("${idx + 1}. [$label -> $toolName] ${if (stepOk) "OK" else "FAIL"}: ${raw.lineSequence().firstOrNull().orEmpty().take(120)}")
+                proofLines.add("${idx + 1}. [$label -> $toolName] ${if (stepOk) "OK" else "FAIL"}: ${raw.lineSequence().firstOrNull().orEmpty().take(160)}")
 
                 if (idx < parsed.lastIndex) {
                     val settleMs = when (toolName) {
-                        "open_app", "play_or_search", "youtube_search_and_play" -> 1100L
-                        "capture_camera_photo" -> 800L
-                        else -> 550L
+                        "open_app", "play_or_search", "youtube_search_and_play" -> 900L
+                        "capture_camera_photo" -> 500L
+                        else -> 450L
                     }
                     try { Thread.sleep(settleMs) } catch (_: Exception) {}
                 }
@@ -434,16 +348,16 @@ object MeeraCommandChain {
 
         val allOk = okCount == parsed.size
         val spoken = if (allOk) {
-            "हो गया राहुल! मैंने आपके सभी ${parsed.size} कमांड्स एक के बाद एक पूरे कर दिए हैं।"
+            "हो गया राहुल! मैंने आपके सभी ${parsed.size} कमांड्स एक के बाद एक वेरीफाई करके पूरे कर दिए हैं।"
         } else {
-            "राहुल, ${parsed.size} में से $okCount काम पूरे हो गए हैं — बाकी की डिटेल मैंने चेक कर ली है।"
+            "राहुल, ${parsed.size} में से $okCount काम पूरे हुए हैं — जो स्टेप पूरा नहीं हुआ उसकी डिटेल [CHAIN_PROOF] में है।"
         }
         val proofBlock = proofLines.joinToString("\n")
         return ToolExecutionResult(
             true,
             "execute_command_chain",
             spoken,
-            "${if (allOk) "VERIFIED_SUCCESS" else "PARTIAL"}: Completed $okCount/${parsed.size} chained commands.\n[CHAIN_PROOF]\n$proofBlock"
+            "${if (allOk) "VERIFIED_SUCCESS" else "PARTIAL"}: Completed $okCount/${parsed.size} chained commands. Report honestly using [CHAIN_PROOF] (never claim failed steps succeeded).\n[CHAIN_PROOF]\n$proofBlock"
         )
     }
 }
