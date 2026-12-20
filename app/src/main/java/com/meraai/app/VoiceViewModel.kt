@@ -1112,18 +1112,25 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     val rule = if (rule0 != null && !grpFlag && MeeraAutoReply.allowReply(sender)) rule0 else null
                     if (rule != null) {
                         try {
-                            val autoReply = rest.generateQuickAutoReply(sender, msgText, rule, prefs.persona)
+                            val autoReply = rest.generateQuickAutoReply(sender, msgText, rule, prefs.persona, MeeraAutoReply.getHistoryFor(sender))
                             val (ok, _) = MeeraNotificationService.replyToNotification(appCtx, sender, autoReply)
                             if (ok) {
-                                val info = "सुनो, WhatsApp पर $sender का मैसेज आया था: '$msgText' — मैंने हैंडल करके रिप्लाई भेज दिया है!"
+                                MeeraAutoReply.recordExchange(sender, msgText, autoReply)
+                                val info = "सुनो, WhatsApp पर $sender का मैसेज आया था: '${msgText.take(80)}' — मैंने जवाब भेज दिया: '${autoReply.take(100)}'!"
                                 _ui.update { it.copy(ai = info, lastToolStatus = "🤖 Auto-Replied $sender") }
                                 appendChatLog("model", info)
-                                if (st == VState.LISTENING && player?.busy != true) {
+                                var waited = 0
+                                while (active && waited < 7000 && (st == VState.ASSISTANT_SPEAKING || st == VState.USER_SPEAKING || player?.busy == true || activeToolsInFlight.get() > 0)) {
+                                    kotlinx.coroutines.delay(250)
+                                    waited += 250
+                                }
+                                if (active && st != VState.USER_SPEAKING) {
                                     if (isLiveAudioActive() && live?.ready == true) {
-                                        live?.sendClientText("[WHATSAPP AUTO-REPLY FYI: $info]", turnComplete = false)
+                                        dropAudio = false
+                                        suppressModelReplyUntil = 0L
+                                        live?.sendClientText("[WHATSAPP AUTO-REPLY UPDATE: $sender sent '${msgText.take(80)}' and you already auto-replied '${autoReply.take(100)}'. Briefly tell Rahul in 1 warm, natural sentence that you handled it.]", turnComplete = true)
                                     } else if (!isLiveAudioActive()) {
-                                        val pcm = rest.tts(info, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
-                                        player?.enqueue(pcm)
+                                        speakChatReplySafely(info, 300, "", true)
                                     }
                                 }
                             }
@@ -1131,15 +1138,15 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     } else if (st == VState.LISTENING && player?.busy != true && !turnOpen()) {
                         try {
                             MeeraNotificationService.lastAnnouncedTime = System.currentTimeMillis()
-                            val alertLine = "सुनो, WhatsApp पर $sender का मैसेज आया है: ${msgText.take(80)}। क्या मैं तुम्हारी तरफ से रिप्लाई कर दूँ?"
+                            val alertLine = "सुनो, WhatsApp पर $sender का मैसेज आया है: ${msgText.take(80)}। क्या मैं तुम्हारी तरफ से रिप्लाई कर दूँ या चैट हैंडल कर लूँ?"
                             _ui.update { it.copy(ai = alertLine, lastToolStatus = "🔔 WhatsApp: $sender") }
                             appendChatLog("model", alertLine)
                             if (isLiveAudioActive() && live?.ready == true) {
+                                dropAudio = false
+                                suppressModelReplyUntil = 0L
                                 live?.sendClientText("[INCOMING WHATSAPP ALERT: $alertLine. Tell Rahul calmly in 1 short sentence.]", turnComplete = true)
                             } else if (!isLiveAudioActive()) {
-                                val pcm = rest.tts(alertLine, prefs.voice, prefs.ttsModel, prefs.persona, prefs.girlfriendMode)
-                                setState(VState.ASSISTANT_SPEAKING)
-                                player?.enqueue(pcm)
+                                speakChatReplySafely(alertLine, 300, "", true)
                             }
                         } catch (_: Exception) {}
                     }

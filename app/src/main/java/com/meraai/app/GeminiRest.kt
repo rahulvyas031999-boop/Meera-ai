@@ -349,16 +349,30 @@ Reply with ONLY valid compact JSON: {"tool":"...","args":{...},"mark_done_step":
         emptyList()
     }
 
-    suspend fun generateQuickAutoReply(sender: String, incomingMsg: String, rule: String, persona: String): String = withContext(Dispatchers.IO) {
-        val prompt = "You are handling WhatsApp chat on behalf of Rahul ($persona). Incoming message from '$sender': \"$incomingMsg\". Instruction: $rule. Write ONLY a short, natural 1-sentence Hinglish reply (no quotes, no markdown)."
-        val body = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-        try {
-            val resp = http.newCall(request("gemini-flash-lite-latest", "generateContent", body)).await().okOrThrow()
-            resp.use { textOf(JSONObject(it.body!!.string())).lineSequence().firstOrNull()?.trim().orEmpty() }
-                .ifBlank { "Abhi Rahul thode busy hain, main Meera AI bol rahi hoon—unhe bata dungi!" }
-        } catch (_: Exception) {
-            "Abhi Rahul thode busy hain, main unhe aapka message bata dungi!"
+    suspend fun generateQuickAutoReply(
+        sender: String,
+        incomingMsg: String,
+        rule: String,
+        persona: String,
+        recentChat: String = ""
+    ): String = withContext(Dispatchers.IO) {
+        val historyBlock = if (recentChat.isNotBlank()) "\nRecent chat with $sender:\n$recentChat\n" else "\nThis is your FIRST reply in this chat session — briefly introduce yourself as Rahul's AI assistant ($persona) naturally while answering their message.\n"
+        val prompt = "You are $persona, Rahul's smart, polite AI assistant handling WhatsApp chat on his behalf.$historyBlock" +
+            "Latest incoming message from '$sender': \"$incomingMsg\".\n" +
+            "Rahul's handling instruction: $rule.\n" +
+            "Write ONLY a natural, helpful 1-2 sentence Hinglish WhatsApp reply directly addressing their message (no quotes, no markdown, no robotic phrasing)."
+        val baseBody = JSONObject().put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+        for (m in listOf("gemini-helium", "gemini-flash-lite-latest", "gemini-3.8-flash")) {
+            try {
+                val activeBody = if (m.contains("helium")) {
+                    JSONObject(baseBody.toString()).put("generationConfig", JSONObject().put("thinkingConfig", JSONObject().put("thinkingLevel", "LOW")))
+                } else baseBody
+                val resp = http.newCall(request(m, "generateContent", activeBody)).await().okOrThrow()
+                val out = resp.use { textOf(JSONObject(it.body!!.string())).trim().trim('"') }
+                if (out.isNotBlank()) return@withContext out.take(280)
+            } catch (_: Exception) {}
         }
+        "Hi! Main Rahul ki AI assistant $persona bol rahi hoon — abhi Rahul thode busy hain, aapka message note kar liya hai aur unhe bata dungi!"
     }
 
     // ---------- 2.9 Vision Analysis (Multi-Model Fallback so HTTP 503 never breaks UI Vision) ----------

@@ -35,6 +35,8 @@ data class ScreenElement(val id: Int, val label: String, val kind: String, val b
 
 class MeeraNotificationService : NotificationListenerService() {
     companion object {
+        @Volatile var instance: MeeraNotificationService? = null
+            private set
         val recentNotifs = CopyOnWriteArrayList<NotifItem>()
         private val replyActions = java.util.concurrent.ConcurrentHashMap<String, NotifReplyAction>()
         @Volatile var lastAnnouncedTime = 0L
@@ -43,9 +45,95 @@ class MeeraNotificationService : NotificationListenerService() {
         @Volatile private var lastSelfReplyText = ""
         @Volatile var onIncomingMessage: ((String, String, String) -> Unit)? = null
 
-        fun getLatestSummary(): String {
-            if (recentNotifs.isEmpty()) return "Abhi koi naya notification nahi hai."
-            return recentNotifs.takeLast(8).reversed().joinToString("\n") { "• [${it.title}]: ${it.text}" }
+        /** Syncs unread notifications ALREADY sitting in Android's status bar (even if they arrived before Meera opened) */
+        fun syncActiveNotifications() {
+            val svc = instance ?: return
+            try {
+                val activeList = svc.activeNotifications ?: return
+                val sorted = activeList.sortedBy { it.postTime }
+                for (sbn in sorted) {
+                    val pkg = sbn.packageName ?: continue
+                    if (pkg == svc.packageName || pkg == "android" || pkg == "com.android.systemui") continue
+                    val n = sbn.notification ?: continue
+                    val ex = n.extras ?: continue
+                    val title = ex.getCharSequence("android.title")?.toString()?.trim().orEmpty()
+                    val text = ex.getCharSequence("android.text")?.toString()?.trim().orEmpty()
+                    val lowText = text.lowercase()
+                    if (title.isBlank() && text.isBlank()) continue
+                    if (lowText.contains("checking for new messages") || lowText.contains("messages from") || lowText.contains("new messages")) continue
+
+                    val already = recentNotifs.any { it.pkg == pkg && it.title == title && it.text == text }
+                    if (!already) {
+                        recentNotifs.add(NotifItem(pkg, title, text, sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis()))
+                        while (recentNotifs.size > 30) recentNotifs.removeAt(0)
+                    }
+                    val actions = n.actions
+                    if (actions != null) {
+                        for (act in actions) {
+                            val ris = act.remoteInputs
+                            val pi = act.actionIntent
+                            if (!ris.isNullOrEmpty() && pi != null) {
+                                val item = NotifReplyAction(pkg, title, text, pi, ris, sbn.postTime)
+                                val curLatest = replyActions["latest"]
+                                if (curLatest == null || item.time >= curLatest.time) {
+                                    replyActions["latest"] = item
+                                }
+                                if (title.isNotBlank()) {
+                                    replyActions[title.lowercase()] = item
+                                }
+                                break
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+
+        fun getLatestSummary(appFilter: String = ""): String {
+            syncActiveNotifications()
+            val f = appFilter.trim().lowercase()
+            val pool = when {
+                f.contains("whatsapp") || f.contains("व्हाट्सएप") || f.contains("व्हाट्सऐप") ->
+                    recentNotifs.filter { it.pkg.contains("whatsapp", ignoreCase = true) }
+                f.isNotBlank() && f != "all" && f != "सभी" ->
+                    recentNotifs.filter { it.pkg.contains(f, ignoreCase = true) || it.title.contains(f, ignoreCase = true) }
+                else -> recentNotifs.toList()
+            }
+            if (pool.isEmpty()) {
+                return if (f.contains("whatsapp") || f.contains("व्हाट्सएप")) {
+                    "Abhi WhatsApp par koi naya unread notification nahi hai."
+                } else {
+                    "Abhi koi naya notification nahi hai."
+                }
+            }
+            val dedup = LinkedHashMap<String, NotifItem>()
+            for (it in pool) {
+                dedup["${it.pkg}|${it.title.lowercase()}|${it.text.lowercase()}"] = it
+            }
+            return dedup.values.toList().takeLast(10).reversed().joinToString("\n") { item ->
+                val appTag = if (item.pkg.contains("whatsapp", ignoreCase = true)) "WhatsApp" else item.pkg.substringAfterLast('.')
+                val canReply = replyActions.containsKey(item.title.lowercase())
+                val replyHint = if (canReply) " [DirectReply:OK]" else ""
+                "• [$appTag | ${item.title}]: ${item.text}$replyHint"
+            }
+        }
+
+        fun getLatestMessageFrom(senderQuery: String): Pair<String, String>? {
+            syncActiveNotifications()
+            val q = senderQuery.trim().lowercase()
+            if (q.isBlank() || q == "all" || q == "latest") {
+                val hit = recentNotifs.lastOrNull { it.pkg.contains("whatsapp", ignoreCase = true) } ?: return null
+                return hit.title to hit.text
+            }
+            val hit = recentNotifs.lastOrNull {
+                it.pkg.contains("whatsapp", ignoreCase = true) &&
+                    (it.title.lowercase().contains(q) || q.contains(it.title.lowercase()))
+            }
+            if (hit != null) return hit.title to hit.text
+            val actHit = replyActions.entries.firstOrNull { (k, v) ->
+                k != "latest" && (k.contains(q) || q.contains(k) || v.title.lowercase().contains(q))
+            }?.value
+            return actHit?.let { it.title to it.text }
         }
 
         fun getFreshUnreadAlert(): String {
@@ -56,6 +144,7 @@ class MeeraNotificationService : NotificationListenerService() {
         }
 
         fun replyToNotification(ctx: Context, senderQuery: String, replyText: String): Pair<Boolean, String> {
+            syncActiveNotifications()
             val q = senderQuery.trim().lowercase()
             val target = if (q.isEmpty() || q == "latest" || q == "last" || q.contains("आखिरी") || q.contains("अभी")) {
                 replyActions["latest"]
@@ -121,6 +210,22 @@ class MeeraNotificationService : NotificationListenerService() {
                 }
             }
         }
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        instance = this
+        syncActiveNotifications()
+    }
+
+    override fun onListenerDisconnected() {
+        if (instance === this) instance = null
+        super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        super.onDestroy()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {}

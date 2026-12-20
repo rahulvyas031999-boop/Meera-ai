@@ -419,7 +419,15 @@ object MeeraTools {
                 .put("parameters", JSONObject().put("type", "OBJECT")
                     .put("properties", JSONObject()
                         .put("want_search", JSONObject().put("type", "BOOLEAN").put("description", "true to stop unwinding as soon as Search icon/bar is visible on screen")))))
-                funcs.put(
+        funcs.put(
+            JSONObject()
+                .put("name", "read_notifications")
+                .put("description", "Read recent & currently active unread phone/WhatsApp notifications (sender names and message texts) directly from Android NotificationListenerService. ALWAYS call this when Rahul asks 'WhatsApp pe kiska message aaya hai?', 'notifications padho', or 'kya notification aaya hai?'")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("app_filter", JSONObject().put("type", "STRING").put("description", "Optional filter: 'whatsapp' for WhatsApp messages only, or 'all' (default) for all recent notifications"))))
+        )
+        funcs.put(
             JSONObject()
                 .put("name", "reply_whatsapp_notification")
                 .put("description", "Instantly reply to an incoming WhatsApp message notification in the background (or open chat if notification is gone). Use when user says 'reply kar do', 'Mummy ko reply bhej do', or 'Ritik ka chat handle kar lo'.")
@@ -1340,6 +1348,23 @@ object MeeraTools {
                 val target = args.optString("target_text", "").trim()
                 recoverStuckStepTool(ctx, target)
             }
+            "read_notifications" -> {
+                val filter = args.optString("app_filter", "all").trim()
+                if (!PermHelper.isNotificationListenerEnabled(ctx)) {
+                    ToolExecutionResult(
+                        true, name,
+                        "नोटिफिकेशन पढ़ने के लिए Permissions Hub में 'Notification access' पर Meera AI को ON करना होगा।",
+                        "FAILED_PERMISSION: NotificationListenerService is NOT enabled for Meera AI in Android Notification Access settings."
+                    )
+                } else {
+                    val summary = MeeraNotificationService.getLatestSummary(filter)
+                    ToolExecutionResult(
+                        true, name,
+                        summary,
+                        "VERIFIED_SUCCESS: Active & recent notifications (filter=$filter):\n$summary\n[INSTRUCTIONS: Summarize the unread messages naturally for Rahul and ask if he wants you to reply or handle any chat with set_whatsapp_auto_reply.]"
+                    )
+                }
+            }
             "reply_whatsapp_notification" -> {
                 val sender = args.optString("sender_name", "latest").trim().ifBlank { "latest" }
                 val replyMsg = args.optString("reply_message", "").trim()
@@ -1866,14 +1891,33 @@ object MeeraTools {
             "set_whatsapp_auto_reply" -> {
                 val cName = args.optString("contact_name", "").trim()
                 val en = args.optBoolean("enable", true)
-                val note = args.optString("style_note", "Friendly & helpful reply on behalf of Rahul").trim()
+                val note = args.optString("style_note", "Friendly & helpful intro and handle messages naturally on behalf of Rahul").trim()
                 if (en && cName.isNotBlank()) {
                     MeeraAutoReply.enable(cName, note)
-                    val firstSent = MeeraNotificationService.replyToNotification(ctx, cName, "नमस्ते! मैं राहुल की AI असिस्टेंट मीरा हूँ, बताइए क्या काम है?").first
+                    val latestPair = MeeraNotificationService.getLatestMessageFrom(cName)
+                    val resolvedSender = latestPair?.first ?: cName
+                    val incomingText = latestPair?.second.orEmpty()
+                    val prefsNow = Prefs(ctx)
+                    val firstReplyText = if (incomingText.isNotBlank() && prefsNow.getTaskApiKey().isNotBlank()) {
+                        try {
+                            val restClient = GeminiRest(okhttp3.OkHttpClient()) { prefsNow.getTaskApiKey() }
+                            kotlinx.coroutines.runBlocking {
+                                restClient.generateQuickAutoReply(resolvedSender, incomingText, note, prefsNow.persona, MeeraAutoReply.getHistoryFor(resolvedSender))
+                            }
+                        } catch (_: Exception) {
+                            "नमस्ते! मैं राहुल की AI असिस्टेंट ${prefsNow.persona} हूँ, अभी राहुल थोड़े बिज़ी हैं — बताइए क्या काम है?"
+                        }
+                    } else {
+                        "नमस्ते! मैं राहुल की AI असिस्टेंट ${prefsNow.persona} हूँ, अभी राहुल थोड़े बिज़ी हैं — बताइए क्या काम है?"
+                    }
+                    val (firstSent, actualTitle) = MeeraNotificationService.replyToNotification(ctx, cName, firstReplyText)
+                    if (firstSent) {
+                        MeeraAutoReply.recordExchange(actualTitle, incomingText.ifBlank { "(opened chat)" }, firstReplyText)
+                    }
                     ToolExecutionResult(
                         true, name,
-                        "ठीक है! मैं '$cName' का चैट हैंडल कर रही हूँ${if (firstSent) " और अभी के मैसेज का रिप्लाई भी भेज दिया है" else ""}। जैसे ही कोई नया मैसेज आएगा मैं खुद संभाल लूँगी!",
-                        "VERIFIED_SUCCESS: Autonomous chat handler enabled for '$cName'."
+                        "ठीक है! मैं '$resolvedSender' का चैट हैंडल कर रही हूँ${if (firstSent) " — मैंने इंट्रो के साथ रिप्लाई भी भेज दिया है" else ""}। जैसे ही कोई नया मैसेज आएगा मैं खुद संभाल लूँगी और तुम्हें बता दूँगी!",
+                        "VERIFIED_SUCCESS: Autonomous chat handler enabled for '$resolvedSender' (firstReplySent=$firstSent, sentText='$firstReplyText', incomingMsg='$incomingText')."
                     )
                 } else {
                     MeeraAutoReply.disable(cName)
@@ -4218,15 +4262,32 @@ object MeeraAutoReply {
     }
 
     private val lastReplyAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val chatHistory = java.util.concurrent.ConcurrentHashMap<String, MutableList<String>>()
 
-    /** ek vyakti ko 60 second me sirf 1 auto-reply */
+    /** 10-second anti-spam guard so natural multi-turn WhatsApp chats work smoothly */
     fun allowReply(sender: String): Boolean {
         val k = sender.trim().lowercase()
         val now = System.currentTimeMillis()
         val prev = lastReplyAt[k] ?: 0L
-        if (now - prev < 60_000L) return false
+        if (now - prev < 10_000L) return false
         lastReplyAt[k] = now
         return true
+    }
+
+    fun recordExchange(sender: String, incoming: String, reply: String) {
+        val k = sender.trim().lowercase()
+        val list = chatHistory.getOrPut(k) { java.util.Collections.synchronizedList(mutableListOf()) }
+        synchronized(list) {
+            if (incoming.isNotBlank()) list.add("$sender: ${incoming.take(120)}")
+            if (reply.isNotBlank()) list.add("Meera: ${reply.take(140)}")
+            while (list.size > 8) list.removeAt(0)
+        }
+    }
+
+    fun getHistoryFor(sender: String): String {
+        val k = sender.trim().lowercase()
+        val list = chatHistory[k] ?: return ""
+        return synchronized(list) { list.takeLast(6).joinToString("\n") }
     }
 
     fun getRuleFor(senderTitle: String): String? {
