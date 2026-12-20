@@ -1417,28 +1417,58 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         }
 
         private val liveUiSeqLock = Any()
-        @Volatile private var lastStuckVisionAt = 0L
+        @Volatile private var lastLiveVisionAt = 0L
+        @Volatile private var lastLiveVisionPkg = ""
 
-        private suspend fun trySendStuckLiveVisionFrame(toolOutput: String): Boolean {
-            if (!prefs.autoLiveVisionAssist || !active || prefs.mode != Mode.LIVE || live?.ready != true) return false
-            if (android.os.Build.VERSION.SDK_INT < 30) return false
-            val isStuck = toolOutput.contains("SCREEN_UNCHANGED") ||
-                toolOutput.contains("PING_PONG_LOOP_DETECTED") ||
-                toolOutput.contains("BLOCKED_REPEAT_TAP") ||
-                toolOutput.contains("No active editable input box found")
-            if (!isStuck) return false
-            val now = System.currentTimeMillis()
-            if (now - lastStuckVisionAt < 8000L) return false
-            val svc = MeeraAccessibilityService.instance ?: return false
+        /**
+         * Sends a lightweight (~15KB) screenshot to Gemini Live when:
+         *  - STUCK: tap/action failed or looped, OR
+         *  - PROACTIVE: Meera opened/read/interacted with a visual app (Gallery, Photos, ChatGPT, Instagram, Camera, etc.)
+         *    or any screen containing `[PhotoTile]` / `[Image]` elements.
+         * Strictly blocks banking, UPI, wallet, lockscreen, and Meera itself.
+         */
+        private suspend fun trySendLiveVisionFrame(toolName: String, toolOutput: String): String {
+            if (!prefs.autoLiveVisionAssist || !active || prefs.mode != Mode.LIVE || live?.ready != true) return ""
+            if (android.os.Build.VERSION.SDK_INT < 30) return ""
+            val svc = MeeraAccessibilityService.instance ?: return ""
             val pkg = svc.getActivePackage().orEmpty().lowercase()
-            if (pkg.isBlank() || pkg == appCtx.packageName.lowercase()) return false
+            if (pkg.isBlank() || pkg == appCtx.packageName.lowercase()) return ""
             val sensitiveKeywords = listOf(
                 "phonepe", "paisa", "paytm", "bhim", "upi", "bank", "hdfc", "icici", "sbi",
                 "axis", "kotak", "cred", "gpay", "wallet", "keyguard", "lockscreen", "auth", "biometric"
             )
-            if (sensitiveKeywords.any { pkg.contains(it) }) return false
+            if (sensitiveKeywords.any { pkg.contains(it) }) return ""
 
-            lastStuckVisionAt = now
+            val isStuck = toolOutput.contains("SCREEN_UNCHANGED") ||
+                toolOutput.contains("PING_PONG_LOOP_DETECTED") ||
+                toolOutput.contains("BLOCKED_REPEAT_TAP") ||
+                toolOutput.contains("No active editable input box found") ||
+                toolOutput.contains("not found even after scrolling")
+
+            val visualAppKeywords = listOf(
+                "gallery", "photos", "album", "camera", "chatgpt", "openai",
+                "claude", "bard", "gemini", "instagram", "pinterest", "snapchat", "canva", "pixellab"
+            )
+            val isVisualApp = visualAppKeywords.any { pkg.contains(it) }
+            val hasVisualElements = toolOutput.contains("[PhotoTile]") || toolOutput.contains("[Image]")
+            val isProactiveTool = toolName in setOf(
+                "open_app", "read_screen", "tap_element", "screen_action",
+                "find_or_show_device_photo", "navigate_to_app_home"
+            )
+            val isProactive = !isStuck && isProactiveTool && (isVisualApp || hasVisualElements)
+            if (!isStuck && !isProactive) return ""
+
+            val now = System.currentTimeMillis()
+            val pkgChanged = pkg != lastLiveVisionPkg
+            val minCooldown = when {
+                isStuck -> 5000L
+                pkgChanged || toolName == "open_app" || toolName == "read_screen" -> 1200L
+                else -> 3800L
+            }
+            if (now - lastLiveVisionAt < minCooldown) return ""
+
+            lastLiveVisionAt = now
+            lastLiveVisionPkg = pkg
             return try {
                 val bmp = kotlinx.coroutines.withTimeoutOrNull(1500L) {
                     kotlinx.coroutines.suspendCancellableCoroutine<android.graphics.Bitmap?> { cont ->
@@ -1446,9 +1476,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                             if (cont.isActive) cont.resumeWith(Result.success(b))
                         }
                     }
-                } ?: return false
+                } ?: return ""
                 try {
-                    val maxDim = 540
+                    val maxDim = 560
                     val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
                     val targetW = (bmp.width * scale).toInt().coerceAtLeast(1)
                     val targetH = (bmp.height * scale).toInt().coerceAtLeast(1)
@@ -1456,20 +1486,21 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         android.graphics.Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
                     } else bmp
                     val bos = java.io.ByteArrayOutputStream()
-                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 58, bos)
+                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 62, bos)
                     if (scaled !== bmp) scaled.recycle()
                     val jpg = bos.toByteArray()
                     if (jpg.isNotEmpty() && live?.ready == true) {
                         live?.sendVideoFrame(jpg)
-                        MeeraDebugLog.log("LIVE_VISION", "Sent stuck-assist frame (${jpg.size / 1024} KB, pkg=$pkg)")
-                        true
-                    } else false
+                        val modeTag = if (isStuck) "STUCK" else "PROACTIVE"
+                        MeeraDebugLog.log("LIVE_VISION", "Sent $modeTag frame (${jpg.size / 1024} KB, pkg=$pkg, tool=$toolName)")
+                        modeTag
+                    } else ""
                 } finally {
                     try { bmp.recycle() } catch (_: Exception) {}
                 }
             } catch (e: Exception) {
-                MeeraDebugLog.log("LIVE_VISION", "Skipped stuck-assist frame: ${e.message}")
-                false
+                MeeraDebugLog.log("LIVE_VISION", "Skipped vision frame: ${e.message}")
+                ""
             }
         }
 
@@ -1523,9 +1554,14 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                             "create_or_edit_file", "dispatch_ui_task", "dispatch_background_task"
                         )
                         val baseData = res.rawDataForAi.ifBlank { res.spokenReply }
-                        val visionHint = if (isScreenActionTool && trySendStuckLiveVisionFrame(baseData)) {
-                            "\n[LIVE_VISION_FRAME_ATTACHED: A live screenshot of the current screen was just sent to your visual stream because the last step got stuck. Look at the visual layout to spot the exact Search bar, Comment icon, or button and tap the right #id or coordinates now.]"
+                        val visionMode = if (isScreenActionTool || name == "find_or_show_device_photo") {
+                            trySendLiveVisionFrame(name, baseData)
                         } else ""
+                        val visionHint = when (visionMode) {
+                            "STUCK" -> "\n[LIVE_VISION_FRAME_ATTACHED: A live screenshot of the current screen was just sent to your visual stream because the last step got stuck. Look at the visual layout to spot the exact Search bar, Share/Download icon, or button and tap the right #id or coordinates now.]"
+                            "PROACTIVE" -> "\n[LIVE_VISION_ATTACHED: A fresh live screenshot of the current visual screen was just sent to your visual stream. LOOK directly at the actual screen image (photos, albums, tabs, icons) before tapping or answering Rahul!]"
+                            else -> ""
+                        }
                         val suffix = when {
                             isScreenActionTool -> if (baseData.contains("NEW SCREEN AFTER ACTION:")) "" else "\n[NO_REPEAT: Continue silently to the next step; never repeat anything you already said.]"
                             alreadySpoke && isSilentBookkeeping -> "\n[SILENT_ACK: You ALREADY spoke your reply before calling `$name`. Do NOT speak again or repeat your previous sentence—wait silently for Rahul.]"
@@ -1604,12 +1640,20 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         "create_or_edit_file", "dispatch_ui_task", "dispatch_background_task"
                     )
                     val baseData = res.rawDataForAi.ifBlank { res.spokenReply }
+                    val visionMode = if (isScreenActionTool || name == "find_or_show_device_photo") {
+                        trySendLiveVisionFrame(name, baseData)
+                    } else ""
+                    val visionHint = when (visionMode) {
+                        "STUCK" -> "\n[LIVE_VISION_FRAME_ATTACHED: A live screenshot of the current screen was just sent to your visual stream because the last step got stuck. Look at the visual layout and tap the right #id or coordinates now.]"
+                        "PROACTIVE" -> "\n[LIVE_VISION_ATTACHED: A fresh live screenshot of the current visual screen was just sent to your visual stream. LOOK directly at the actual screen image (photos, albums, tabs, icons) before tapping or answering Rahul!]"
+                        else -> ""
+                    }
                     val suffix = when {
                         isScreenActionTool -> if (baseData.contains("NEW SCREEN AFTER ACTION:")) "" else "\n[NO_REPEAT: Continue silently to the next step; never repeat anything you already said.]"
                         alreadySpoke && isSilentBookkeeping -> "\n[SILENT_ACK: You ALREADY spoke before calling `$name`. Do NOT repeat—wait silently for Rahul.]"
                         else -> "\n[SPEAK_ONCE: Confirm briefly in ONE short sentence only; do not repeat.]"
                     }
-                    val payload = baseData + suffix
+                    val payload = baseData + visionHint + suffix
                     val nowDone = System.currentTimeMillis()
                     val hardMuteTools = setOf(
                         "finish_mission", "mark_step_done", "open_meera_dashboard",

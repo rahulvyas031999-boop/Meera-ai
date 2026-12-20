@@ -239,6 +239,11 @@ class MeeraAccessibilityService : AccessibilityService() {
 
     fun readScreenText(maxItems: Int = 200): String = readScreenElements(maxItems)
 
+    private fun isGalleryOrMediaApp(pkg: String): Boolean {
+        val low = pkg.lowercase()
+        return listOf("gallery", "photos", "album", "media", "camera", "picker").any { low.contains(it) }
+    }
+
     /** Bina text wali badi image (jaise ChatGPT ki banayi image, full-screen background ko chhodkar) */
     private fun isBigImage(node: AccessibilityNodeInfo): Boolean {
         if (node.childCount > 0) return false
@@ -246,10 +251,31 @@ class MeeraAccessibilityService : AccessibilityService() {
         node.getBoundsInScreen(r)
         val dm = resources.displayMetrics
         val notFullScreen = r.height() < (dm.heightPixels * 0.85).toInt()
-        return r.width() >= 280 && r.height() >= 280 && notFullScreen
+        return r.width() >= 240 && r.height() >= 240 && notFullScreen
     }
 
-    private fun isLeftAvatar(rect: Rect, label: String, resId: String): Boolean {
+    /** Recognizes Gallery/Album/Photos grid thumbnails (110px+ tiles) so Meera can see and tap every tile in a row */
+    private fun isPhotoGridTile(node: AccessibilityNodeInfo, rect: Rect, resId: String, pkg: String): Boolean {
+        val dm = resources.displayMetrics
+        val inContentZone = rect.centerY() in 170..(dm.heightPixels - 150)
+        if (!inContentZone) return false
+        val notFullScreen = rect.width() < (dm.widthPixels * 0.90).toInt() && rect.height() < (dm.heightPixels * 0.72).toInt()
+        if (!notFullScreen) return false
+        val isTileSize = rect.width() >= 110 && rect.height() >= 110
+        if (!isTileSize) return false
+        val rLow = resId.lowercase()
+        val clsLow = node.className?.toString().orEmpty().lowercase()
+        val hasThumbHint = listOf("thumb", "photo", "image", "grid", "cover", "album", "media", "slot", "picture").any { rLow.contains(it) }
+        val isImageClass = clsLow.contains("imageview") || clsLow.contains("photo")
+        return if (isGalleryOrMediaApp(pkg)) {
+            hasThumbHint || isImageClass || (node.isClickable && node.childCount <= 2)
+        } else {
+            hasThumbHint && (isImageClass || node.isClickable)
+        }
+    }
+
+    private fun isLeftAvatar(rect: Rect, label: String, resId: String, pkg: String = ""): Boolean {
+        if (isGalleryOrMediaApp(pkg)) return false
         val dm = resources.displayMetrics
         val low = label.lowercase()
         val rLow = resId.lowercase()
@@ -274,18 +300,21 @@ class MeeraAccessibilityService : AccessibilityService() {
             val d = node.contentDescription?.toString()?.trim().orEmpty()
             val hint = if (Build.VERSION.SDK_INT >= 26) node.hintText?.toString()?.trim().orEmpty() else ""
             val resId = node.viewIdResourceName?.substringAfterLast("/")?.trim().orEmpty()
+            val pkg = node.packageName?.toString().orEmpty()
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            val isTile = isPhotoGridTile(node, rect, resId, pkg)
             val label = when {
                 t.isNotBlank() && d.isNotBlank() && !t.equals(d, true) -> "$t ($d)"
                 t.isNotBlank() -> t
                 d.isNotBlank() -> d
                 hint.isNotBlank() -> hint
+                isTile -> if (resId.isNotBlank()) "photo_tile:$resId" else "photo_tile"
                 node.isClickable && resId.isNotBlank() -> "icon:$resId"
                 node.isClickable -> "clickable_area"
                 else -> if (isBigImage(node)) "image(no text)" else ""
             }
             if (label.length in 1..180) {
-                val rect = Rect()
-                node.getBoundsInScreen(rect)
                 val lowLbl = label.lowercase()
                 val isTopLeftBackBtn = rect.centerX() < 215 && rect.centerY() in 55..320 && rect.width() < 210 &&
                     (lowLbl.contains("navigate up") || lowLbl == "back" || lowLbl.contains("पीछे") || lowLbl.contains("वापस") ||
@@ -299,16 +328,22 @@ class MeeraAccessibilityService : AccessibilityService() {
                     rLow.contains("close_button") || rLow.contains("ad_skip") || rLow.contains("skip_ad")
                 )
                 val kind = when {
+                    isTile && t.isBlank() -> "PhotoTile"
                     label == "image(no text)" -> "Image"
                     node.isEditable -> "Input"
                     isOverlayCloseBtn -> "OverlayClose"
                     isMenuDots(label, resId) -> "MenuIcon"
                     isTopLeftBackBtn -> "TopNavBack"
-                    isLeftAvatar(rect, label, resId) -> "Avatar"
+                    isLeftAvatar(rect, label, resId, pkg) -> "Avatar"
                     node.isClickable || node.parent?.isClickable == true -> "Button"
                     else -> "Text"
                 }
-                val duplicate = out.any { it.label.equals(label, ignoreCase = true) && it.kind == kind && (it.bounds.centerY() - rect.centerY()).let { dy -> dy in -20..20 } }
+                val duplicate = out.any {
+                    it.label.equals(label, ignoreCase = true) &&
+                        it.kind == kind &&
+                        (it.bounds.centerY() - rect.centerY()) in -22..22 &&
+                        (it.bounds.centerX() - rect.centerX()) in -28..28
+                }
                 if (!duplicate && rect.width() > 10 && rect.height() > 10) {
                     out.add(ScreenElement(out.size + 1, label, kind, rect))
                 }
