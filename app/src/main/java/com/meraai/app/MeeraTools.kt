@@ -55,8 +55,8 @@ object MeeraTools {
         "जेमिनी" to listOf("com.google.android.apps.bard"),
         "chrome" to listOf("com.android.chrome"),
         "क्रोम" to listOf("com.android.chrome"),
-        "camera" to listOf("com.android.camera", "com.sec.android.app.camera", "com.oneplus.camera"),
-        "कैमरा" to listOf("com.android.camera"),
+        "camera" to listOf("com.android.camera", "com.vivo.camera", "com.sec.android.app.camera", "com.oneplus.camera"),
+        "कैमरा" to listOf("com.android.camera", "com.vivo.camera"),
         "gmail" to listOf("com.google.android.gm"),
         "maps" to listOf("com.google.android.apps.maps"),
         "मैप्स" to listOf("com.google.android.apps.maps"),
@@ -661,6 +661,49 @@ object MeeraTools {
                 .put("parameters", JSONObject().put("type", "OBJECT")
                     .put("properties", JSONObject()
                         .put("query", JSONObject().put("type", "STRING").put("description", "Entity or topic to look up (leave empty for top graph links)"))))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "take_device_screenshot")
+                .put("description", "Instantly capture a clean, spotless screenshot of the current phone screen and save it directly into the phone's Gallery (Pictures/Screenshots).")
+                .put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "set_system_alarm")
+                .put("description", "Set a real Android Clock system alarm (e.g., '8:00 PM', 'tomorrow 6:30 AM', 'सुबह 7 बजे') silently via AlarmClock API.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("time_hint", JSONObject().put("type", "STRING").put("description", "Natural alarm time like '8:00 PM', 'tomorrow 8 PM', '6:30 AM', or 'सुबह 7 बजे'"))
+                        .put("hour", JSONObject().put("type", "INTEGER").put("description", "Optional 24-hour clock hour (0-23), e.g. 20 for 8 PM"))
+                        .put("minute", JSONObject().put("type", "INTEGER").put("description", "Optional minute (0-59), default 0"))
+                        .put("label", JSONObject().put("type", "STRING").put("description", "Optional short alarm label")))
+                    .put("required", JSONArray().put("time_hint")))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "capture_camera_photo")
+                .put("description", "Open the phone's default Camera app, automatically press the shutter button, and save a real photo into the Gallery (DCIM/Camera). Use lens='front' for selfie or 'back' for rear camera.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("lens", JSONObject().put("type", "STRING").put("description", "'back' (default) or 'front' (selfie)"))))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "execute_command_chain")
+                .put("description", "Bixby-style Multi-Command Chain Runner: Execute 2 to 8 sequential phone commands in ONE uninterrupted run with a live floating checklist overlay card on screen! Use whenever Rahul gives multiple actions in one breath (e.g. 'open camera, take a photo, open YouTube, take a screenshot, set alarm 8 PM, then open ChatGPT').")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("title", JSONObject().put("type", "STRING").put("description", "Short chain title, e.g. '6-Step Quick Routine'"))
+                        .put("steps", JSONObject().put("type", "ARRAY")
+                            .put("description", "Ordered list of 2-8 step objects: {\"label\":\"Short step name\", \"tool\":\"tool_name\", \"args\":{...}} using valid tools like capture_camera_photo, open_app, take_device_screenshot, set_system_alarm, play_or_search, find_or_show_device_photo, send_file_on_whatsapp, whatsapp_message, manage_daily_task, open_meera_dashboard")
+                            .put("items", JSONObject().put("type", "OBJECT")
+                                .put("properties", JSONObject()
+                                    .put("label", JSONObject().put("type", "STRING"))
+                                    .put("tool", JSONObject().put("type", "STRING"))
+                                    .put("args", JSONObject().put("type", "OBJECT")))
+                                .put("required", JSONArray().put("label").put("tool")))))
+                    .put("required", JSONArray().put("steps")))
         )
         funcs.put(
             JSONObject()
@@ -1763,6 +1806,25 @@ object MeeraTools {
                         ToolExecutionResult(true, name, msg, "VERIFIED_SUCCESS: Listed tasks -> $msg")
                     }
                 }
+            }
+            "take_device_screenshot" -> {
+                MeeraCommandChain.takeDeviceScreenshot(ctx)
+            }
+            "set_system_alarm" -> {
+                val hint = args.optString("time_hint", "").trim()
+                val hr = args.optInt("hour", -1)
+                val mn = args.optInt("minute", 0)
+                val lbl = args.optString("label", "Meera Alarm").trim()
+                MeeraCommandChain.setSystemAlarm(ctx, hint, hr, mn, lbl)
+            }
+            "capture_camera_photo" -> {
+                val lens = args.optString("lens", "back").trim().ifBlank { "back" }
+                MeeraCommandChain.captureCameraPhoto(ctx, lens)
+            }
+            "execute_command_chain" -> {
+                val title = args.optString("title", "Multi-Command").trim()
+                val arr = args.optJSONArray("steps") ?: JSONArray()
+                MeeraCommandChain.executeCommandChain(ctx, title, arr)
             }
             "look_through_camera" -> {
                 val cam = args.optString("camera", "front").trim().ifBlank { "front" }
