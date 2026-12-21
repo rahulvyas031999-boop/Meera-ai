@@ -55,10 +55,8 @@ def main():
     os.makedirs(ASSETS_DIR, exist_ok=True)
     os.makedirs(TMP_DIR, exist_ok=True)
 
-    # 1. Download official static-link Sherpa-ONNX AAR (v2.0.4)
     download(AAR_URL, AAR_OUT)
 
-    # 2. Download & extract streaming-zipformer-en-20M-2023-02-17
     tar_path = os.path.join(TMP_DIR, "asr_en_20m.tar.bz2")
     download(ASR_URL, tar_path)
     extract_dir = os.path.join(TMP_DIR, "extracted")
@@ -103,7 +101,6 @@ def main():
                 vocab.add(parts[0])
     print(f"Packed tokens.txt ({len(vocab)} tokens) | Total ASR assets: {total_kb/1024:.2f} MB")
 
-    # 3. Generate verified BPE-tokenized `hotwords.txt` for neural beam biasing!
     sp = None
     bpe_files = glob.glob(os.path.join(src, "*.model"))
     if bpe_files and install_ci_pkg("sentencepiece"):
@@ -146,15 +143,19 @@ def main():
         return toks
 
     hotword_specs = [
-        ("HEY MEERA", 2.4),
-        ("HEY MIRA", 2.4),
-        ("WAKE UP MEERA", 2.6),
-        ("WAKE UP MIRA", 2.6),
-        ("HELLO MEERA", 2.2),
-        ("HELLO MIRA", 2.2),
-        ("OKAY MEERA", 2.2),
-        ("OK MEERA", 2.2),
-        ("HI MEERA", 2.0),
+        ("HEY MEERA", 2.8),
+        ("HEY MIRA", 2.8),
+        ("HEY MERA", 2.5),
+        ("WAKE UP MEERA", 3.0),
+        ("WAKE UP MIRA", 3.0),
+        ("WAKE UP MERA", 2.7),
+        ("HELLO MEERA", 2.5),
+        ("HELLO MIRA", 2.5),
+        ("HELLO MERA", 2.3),
+        ("OKAY MEERA", 2.5),
+        ("OKAY MIRA", 2.5),
+        ("OK MEERA", 2.4),
+        ("HI MEERA", 2.2),
     ]
     hw_lines = []
     seen_hw = set()
@@ -169,7 +170,7 @@ def main():
         seen_hw.add(key)
         hw_lines.append(f"{key} :{score:.1f}")
 
-    assert len(hw_lines) >= 5, f"Too few verified hotwords: {len(hw_lines)}"
+    assert len(hw_lines) >= 6, f"Too few verified hotwords: {len(hw_lines)}"
     hw_out = os.path.join(ASSETS_DIR, "hotwords.txt")
     with open(hw_out, "w", encoding="utf-8") as f:
         f.write("\n".join(hw_lines) + "\n")
@@ -177,8 +178,7 @@ def main():
     for ln in hw_lines:
         print("  ", ln)
 
-    # 4. REAL CI RUNTIME SMOKE TEST via modified_beam_search + hotwords_file in fresh subprocess!
-    print("Running REAL Sherpa-ONNX OnlineRecognizer (20M + Hotword Beam Search) CI smoke test...")
+    print("Running REAL Sherpa-ONNX OnlineRecognizer (20M + Hotword Beam, enable_endpoint=False) CI smoke test...")
     if install_ci_pkg("sherpa-onnx"):
         smoke_lines = [
             "import sherpa_onnx",
@@ -193,9 +193,9 @@ def main():
             "    decoding_method='modified_beam_search',",
             "    max_active_paths=4,",
             f"    hotwords_file={json.dumps(hw_out)},",
-            "    hotwords_score=2.0,",
+            "    hotwords_score=2.4,",
             "    model_type='zipformer',",
-            "    enable_endpoint_detection=True,",
+            "    enable_endpoint_detection=False,",
             "    provider='cpu',",
             ")",
             "stream = rec.create_stream()",
@@ -205,7 +205,7 @@ def main():
             "    while rec.is_ready(stream):",
             "        rec.decode_stream(stream)",
             "_ = rec.get_result(stream)",
-            "print('CI_ASR_HOTWORD_SMOKE_OK')",
+            "print('CI_ASR_V7_SMOKE_OK')",
         ]
         smoke_code = "\n".join(smoke_lines)
         env = os.environ.copy()
@@ -215,8 +215,8 @@ def main():
             print(res.stdout.strip())
         if res.stderr:
             print(res.stderr.strip())
-        assert res.returncode == 0 and "CI_ASR_HOTWORD_SMOKE_OK" in res.stdout, f"Sherpa ASR Hotword CI smoke test failed (exit={res.returncode})!"
-        print("✅ CI SMOKE TEST PASSED 100% — 20M Zipformer + Hotword Beam Search verified on CPU!")
+        assert res.returncode == 0 and "CI_ASR_V7_SMOKE_OK" in res.stdout, f"Sherpa ASR v7 CI smoke test failed (exit={res.returncode})!"
+        print("✅ CI SMOKE TEST PASSED 100% — 20M Zipformer + Hotword Beam v7 verified on CPU!")
     else:
         print("⚠️ sherpa-onnx pip wheel unavailable on runner; skipping optional CPU smoke test.")
 
