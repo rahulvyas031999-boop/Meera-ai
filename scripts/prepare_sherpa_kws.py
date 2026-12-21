@@ -10,7 +10,6 @@ import sys
 import tarfile
 
 AAR_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
-# Standard (non-mobile) archive avoids Sherpa-ONNX Issue #4443 (/downsample/Reshape_1 17 vs 16 CPU crash)
 KWS_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
 
 AAR_OUT = "app/libs/sherpa-onnx.aar"
@@ -53,10 +52,8 @@ def main():
     os.makedirs(ASSETS_DIR, exist_ok=True)
     os.makedirs(TMP_DIR, exist_ok=True)
 
-    # 1. Download official static-link Sherpa-ONNX AAR
     download(AAR_URL, AAR_OUT)
 
-    # 2. Download & extract standard GigaSpeech 3.3M KWS model
     tar_path = os.path.join(TMP_DIR, "kws_std.tar.bz2")
     download(KWS_URL, tar_path)
     extract_dir = os.path.join(TMP_DIR, "extracted")
@@ -80,7 +77,6 @@ def main():
         assert candidates, f"Missing {role}*.onnx in {src}"
         return candidates[0]
 
-    # Official Sherpa-ONNX CPU recommendation: INT8 encoder + FP32 decoder + INT8 joiner
     for role, use_int8 in (("encoder", True), ("decoder", False), ("joiner", True)):
         chosen = pick_model(role, prefer_int8=use_int8)
         out_fp = os.path.join(ASSETS_DIR, f"{role}.onnx")
@@ -99,7 +95,6 @@ def main():
                 vocab.add(parts[0])
     print(f"Loaded tokens.txt vocab: {len(vocab)} tokens")
 
-    # 3. Tokenize multi-phrase wake words using exact bpe.model (with greedy fallback)
     sp = None
     bpe_files = glob.glob(os.path.join(src, "*.model"))
     if bpe_files:
@@ -142,23 +137,27 @@ def main():
             toks.extend(wt)
         return toks
 
-    # CRITICAL: @alias MUST use underscores (ZERO spaces!) so Sherpa C++ never misparses alias words as tokens
     phrase_specs = [
-        ("HEY MEERA", 1.80, 0.24, "Hey_Meera"),
-        ("HEY MIRA", 1.80, 0.24, "Hey_Meera"),
-        ("HEY MERA", 1.65, 0.26, "Hey_Meera"),
-        ("WAKE UP MEERA", 1.85, 0.22, "Wake_up_Meera"),
-        ("WAKE UP MIRA", 1.85, 0.22, "Wake_up_Meera"),
-        ("WAKE UP MERA", 1.70, 0.24, "Wake_up_Meera"),
-        ("HELLO MEERA", 1.80, 0.24, "Hello_Meera"),
-        ("HELLO MIRA", 1.80, 0.24, "Hello_Meera"),
-        ("HELLO MERA", 1.65, 0.26, "Hello_Meera"),
-        ("OKAY MEERA", 1.75, 0.25, "Okay_Meera"),
-        ("OKAY MIRA", 1.75, 0.25, "Okay_Meera"),
-        ("OK MEERA", 1.70, 0.26, "OK_Meera"),
-        ("OK MIRA", 1.70, 0.26, "OK_Meera"),
-        ("HI MEERA", 1.55, 0.30, "Hi_Meera"),
-        ("HI MIRA", 1.55, 0.30, "Hi_Meera"),
+        ("HEY MEERA", 2.20, 0.18, "Hey_Meera"),
+        ("HEY MIRA", 2.20, 0.18, "Hey_Meera"),
+        ("HEY MERA", 2.10, 0.19, "Hey_Meera"),
+        ("HEY MIRROR", 2.10, 0.20, "Hey_Meera"),
+        ("HEY MEER", 1.95, 0.22, "Hey_Meera"),
+        ("WAKE UP MEERA", 2.25, 0.16, "Wake_up_Meera"),
+        ("WAKE UP MIRA", 2.25, 0.16, "Wake_up_Meera"),
+        ("WAKE UP MERA", 2.15, 0.18, "Wake_up_Meera"),
+        ("WAKE UP MIRROR", 2.15, 0.18, "Wake_up_Meera"),
+        ("HELLO MEERA", 2.20, 0.18, "Hello_Meera"),
+        ("HELLO MIRA", 2.20, 0.18, "Hello_Meera"),
+        ("HELLO MERA", 2.10, 0.19, "Hello_Meera"),
+        ("HELLO MIRROR", 2.10, 0.20, "Hello_Meera"),
+        ("OKAY MEERA", 2.10, 0.19, "Okay_Meera"),
+        ("OKAY MIRA", 2.10, 0.19, "Okay_Meera"),
+        ("OKAY MIRROR", 2.00, 0.21, "Okay_Meera"),
+        ("OK MEERA", 2.05, 0.20, "OK_Meera"),
+        ("OK MIRA", 2.05, 0.20, "OK_Meera"),
+        ("HI MEERA", 1.90, 0.23, "Hi_Meera"),
+        ("HI MIRA", 1.90, 0.23, "Hi_Meera"),
     ]
 
     kw_lines = []
@@ -175,7 +174,7 @@ def main():
         seen.add(key)
         kw_lines.append(f"{key} :{boost:.2f} #{thresh:.2f} @{alias}")
 
-    assert len(kw_lines) >= 6, f"Too few verified keywords: {len(kw_lines)}"
+    assert len(kw_lines) >= 8, f"Too few verified keywords: {len(kw_lines)}"
     kw_out = os.path.join(ASSETS_DIR, "keywords.txt")
     with open(kw_out, "w", encoding="utf-8") as f:
         f.write("\n".join(kw_lines) + "\n")
@@ -184,7 +183,6 @@ def main():
     for ln in kw_lines:
         print("  ", ln)
 
-    # 4. REAL CI RUNTIME SMOKE TEST in a fresh subprocess with PYTHONPATH=PY_DEPS_DIR!
     print("Running REAL Sherpa-ONNX KeywordSpotter CI smoke test...")
     if install_ci_pkg("sherpa-onnx"):
         smoke_lines = [
@@ -196,10 +194,10 @@ def main():
             f"    joiner={json.dumps(os.path.join(ASSETS_DIR, 'joiner.onnx'))},",
             "    num_threads=2,",
             f"    keywords_file={json.dumps(kw_out)},",
-            "    keywords_score=1.6,",
-            "    keywords_threshold=0.24,",
-            "    max_active_paths=4,",
-            "    num_trailing_blanks=2,",
+            "    keywords_score=2.0,",
+            "    keywords_threshold=0.18,",
+            "    max_active_paths=6,",
+            "    num_trailing_blanks=1,",
             "    provider='cpu',",
             ")",
             "stream = kws.create_stream()",
