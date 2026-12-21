@@ -10,7 +10,6 @@ import sys
 import tarfile
 
 AAR_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
-# Official Type 10 streaming English Zipformer-20M (INT8 encoder + FP32 decoder + INT8 joiner -> ~23 MB in APK)
 ASR_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2"
 
 AAR_OUT = "app/libs/sherpa-onnx.aar"
@@ -83,7 +82,6 @@ def main():
         assert candidates, f"Missing {role}*.onnx in {src}"
         return candidates[0]
 
-    # Official Sherpa-ONNX Type 10 layout: INT8 encoder + FP32 decoder + INT8 joiner
     total_kb = 0.0
     for role, use_int8 in (("encoder", True), ("decoder", False), ("joiner", True)):
         chosen = pick_model(role, prefer_int8=use_int8)
@@ -96,10 +94,91 @@ def main():
     tokens_src = os.path.join(src, "tokens.txt")
     assert os.path.isfile(tokens_src), "tokens.txt missing in ASR archive"
     shutil.copy2(tokens_src, os.path.join(ASSETS_DIR, "tokens.txt"))
-    print(f"Packed tokens.txt | Total ASR assets: {total_kb/1024:.2f} MB")
 
-    # 3. REAL CI RUNTIME SMOKE TEST via OnlineRecognizer.from_transducer in fresh subprocess!
-    print("Running REAL Sherpa-ONNX OnlineRecognizer (20M Zipformer) CI smoke test...")
+    vocab = set()
+    with open(tokens_src, encoding="utf-8") as f:
+        for ln in f:
+            parts = ln.strip().split()
+            if parts:
+                vocab.add(parts[0])
+    print(f"Packed tokens.txt ({len(vocab)} tokens) | Total ASR assets: {total_kb/1024:.2f} MB")
+
+    # 3. Generate verified BPE-tokenized `hotwords.txt` for neural beam biasing!
+    sp = None
+    bpe_files = glob.glob(os.path.join(src, "*.model"))
+    if bpe_files and install_ci_pkg("sentencepiece"):
+        try:
+            import sentencepiece as spm
+            sp = spm.SentencePieceProcessor()
+            sp.load(bpe_files[0])
+            print(f"Using SentencePiece: {os.path.basename(bpe_files[0])}")
+        except Exception as e:
+            print(f"SentencePiece fallback ({e}); using greedy tokens.txt tokenizer")
+            sp = None
+
+    def greedy_word(word: str):
+        s = "\u2581" + word.upper()
+        out, i = [], 0
+        while i < len(s):
+            hit = None
+            for end in range(len(s), i, -1):
+                cand = s[i:end]
+                if cand in vocab:
+                    hit = cand
+                    i = end
+                    break
+            if hit is None:
+                return None
+            out.append(hit)
+        return out
+
+    def tokenize_phrase(phrase: str):
+        if sp is not None:
+            pcs = sp.encode(phrase.upper(), out_type=str)
+            if pcs and all(p in vocab for p in pcs):
+                return pcs
+        toks = []
+        for w in phrase.split():
+            wt = greedy_word(w)
+            if not wt:
+                return None
+            toks.extend(wt)
+        return toks
+
+    hotword_specs = [
+        ("HEY MEERA", 2.4),
+        ("HEY MIRA", 2.4),
+        ("WAKE UP MEERA", 2.6),
+        ("WAKE UP MIRA", 2.6),
+        ("HELLO MEERA", 2.2),
+        ("HELLO MIRA", 2.2),
+        ("OKAY MEERA", 2.2),
+        ("OK MEERA", 2.2),
+        ("HI MEERA", 2.0),
+    ]
+    hw_lines = []
+    seen_hw = set()
+    for phrase, score in hotword_specs:
+        toks = tokenize_phrase(phrase)
+        if not toks or not all(t in vocab for t in toks):
+            print(f"SKIP invalid hotword tokens for '{phrase}': {toks}")
+            continue
+        key = " ".join(toks)
+        if key in seen_hw:
+            continue
+        seen_hw.add(key)
+        hw_lines.append(f"{key} :{score:.1f}")
+
+    assert len(hw_lines) >= 5, f"Too few verified hotwords: {len(hw_lines)}"
+    hw_out = os.path.join(ASSETS_DIR, "hotwords.txt")
+    with open(hw_out, "w", encoding="utf-8") as f:
+        f.write("\n".join(hw_lines) + "\n")
+    print(f"Generated {len(hw_lines)} verified hotwords in {hw_out}:")
+    for ln in hw_lines:
+        print("  ", ln)
+
+    # 4. REAL CI RUNTIME SMOKE TEST via modified_beam_search + hotwords_file in fresh subprocess!
+    print("Running REAL Sherpa-ONNX OnlineRecognizer (20M + Hotword Beam Search) CI smoke test...")
     if install_ci_pkg("sherpa-onnx"):
         smoke_lines = [
             "import sherpa_onnx",
@@ -111,7 +190,10 @@ def main():
             "    num_threads=2,",
             "    sample_rate=16000,",
             "    feature_dim=80,",
-            "    decoding_method='greedy_search',",
+            "    decoding_method='modified_beam_search',",
+            "    max_active_paths=4,",
+            f"    hotwords_file={json.dumps(hw_out)},",
+            "    hotwords_score=2.0,",
             "    model_type='zipformer',",
             "    enable_endpoint_detection=True,",
             "    provider='cpu',",
@@ -123,7 +205,7 @@ def main():
             "    while rec.is_ready(stream):",
             "        rec.decode_stream(stream)",
             "_ = rec.get_result(stream)",
-            "print('CI_ASR_SMOKE_OK')",
+            "print('CI_ASR_HOTWORD_SMOKE_OK')",
         ]
         smoke_code = "\n".join(smoke_lines)
         env = os.environ.copy()
@@ -133,8 +215,8 @@ def main():
             print(res.stdout.strip())
         if res.stderr:
             print(res.stderr.strip())
-        assert res.returncode == 0 and "CI_ASR_SMOKE_OK" in res.stdout, f"Sherpa ASR CI smoke test failed (exit={res.returncode})!"
-        print("✅ CI SMOKE TEST PASSED 100% — 20M Streaming Zipformer ASR verified on CPU!")
+        assert res.returncode == 0 and "CI_ASR_HOTWORD_SMOKE_OK" in res.stdout, f"Sherpa ASR Hotword CI smoke test failed (exit={res.returncode})!"
+        print("✅ CI SMOKE TEST PASSED 100% — 20M Zipformer + Hotword Beam Search verified on CPU!")
     else:
         print("⚠️ sherpa-onnx pip wheel unavailable on runner; skipping optional CPU smoke test.")
 
