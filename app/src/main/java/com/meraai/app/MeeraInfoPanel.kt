@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Search
@@ -63,15 +64,22 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 data class InfoSourceLink(val title: String, val url: String)
-data class InfoCardItem(val headline: String, val detail: String)
+data class InfoCardItem(
+    val headline: String,
+    val detail: String,
+    val price: String = "",
+    val sourceDomain: String = "",
+    val url: String = ""
+)
 data class InfoPanelData(
     val query: String = "",
-    val title: String = "Information Panel",
+    val title: String = "Deep Research Results",
     val summary: String = "",
     val cards: List<InfoCardItem> = emptyList(),
     val sources: List<InfoSourceLink> = emptyList(),
     val updatedAt: String = "",
-    val grounded: Boolean = false
+    val grounded: Boolean = false,
+    val modeBadge: String = ""
 )
 
 object MeeraInfoPanel {
@@ -87,6 +95,44 @@ object MeeraInfoPanel {
     fun openPanel() { visibleFlow.value = true }
     fun closePanel() { visibleFlow.value = false }
 
+    fun showFromBrowserAgent(
+        query: String,
+        title: String,
+        summary: String,
+        cards: List<InfoCardItem>,
+        sources: List<InfoSourceLink>,
+        modeBadge: String = "Live Web Lens"
+    ) {
+        val now = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date())
+        val parsed = InfoPanelData(
+            query = query,
+            title = title.ifBlank { query.take(32) },
+            summary = summary,
+            cards = if (cards.isNotEmpty()) cards else listOf(InfoCardItem(title.ifBlank { "लाइव रिज़ल्ट" }, summary)),
+            sources = sources,
+            updatedAt = now,
+            grounded = true,
+            modeBadge = modeBadge
+        )
+        dataFlow.value = parsed
+        loadingFlow.value = false
+        visibleFlow.value = true
+
+        val chatSummary = buildString {
+            append("🌐 [").append(parsed.title).append("]\n")
+            append(parsed.summary).append("\n")
+            parsed.cards.take(5).forEach { c ->
+                append("\n• ").append(c.headline)
+                if (c.price.isNotBlank()) append(" (").append(c.price).append(")")
+                append(": ").append(c.detail)
+            }
+            if (parsed.sources.isNotEmpty()) {
+                append("\n\n🔗 Sources: ").append(parsed.sources.take(3).joinToString(", ") { it.title })
+            }
+        }
+        MeeraAgentFactory.onDeliverToChat?.invoke(modeBadge, chatSummary)
+    }
+
     fun searchAndShow(ctx: Context, query: String, panelTitle: String = ""): ToolExecutionResult {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) {
@@ -98,10 +144,10 @@ object MeeraInfoPanel {
         }
 
         val bgId = MeeraBackgroundMonitor.startTask(
-            title = "Web Search: ${cleanQuery.take(38)}",
-            category = "Live Info Panel",
+            title = "Deep Research: ${cleanQuery.take(34)}",
+            category = "Live Research Panel",
             modelUsed = "gemini-google-search",
-            initialStep = "Google Search से ताज़ा जानकारी निकाली जा रही है...",
+            initialStep = "Google Search से ताज़ा डेटा और वेरीफ़ाइड लिंक्स निकाले जा रहे हैं...",
             initialPercent = 20
         )
         loadingFlow.value = true
@@ -114,18 +160,18 @@ object MeeraInfoPanel {
                 append("\".\n")
                 append("Reply strictly in this clean plain-text format (no markdown stars or hashes):\n")
                 append("TITLE: Short crisp title (max 6 words)\n")
-                append("SUMMARY: 2 to 3 natural conversational Hinglish sentences summarizing the key answer to speak aloud.\n")
-                append("ITEM: Headline 1 || Short 1-2 line crisp fact/update\n")
-                append("ITEM: Headline 2 || Short 1-2 line crisp fact/update\n")
-                append("ITEM: Headline 3 || Short 1-2 line crisp fact/update\n")
-                append("Include 3 to 5 ITEM lines covering the most important latest points.")
+                append("SUMMARY: 2 to 3 natural conversational Hinglish sentences summarizing the key answer or verdict to speak aloud.\n")
+                append("ITEM: Headline 1 || Short 1-2 line crisp fact/specs || Optional Price (or NONE)\n")
+                append("ITEM: Headline 2 || Short 1-2 line crisp fact/specs || Optional Price (or NONE)\n")
+                append("ITEM: Headline 3 || Short 1-2 line crisp fact/specs || Optional Price (or NONE)\n")
+                append("Include 3 to 5 ITEM lines covering the most important latest facts, prices, or updates.")
             }
 
             val models = listOf(
                 "gemini-flash-lite-latest" to true,
+                "gemini-3.8-flash" to true,
                 "gemini-3.5-flash-lite" to true,
                 "gemini-3.5-flash" to true,
-                "gemini-flash-lite-latest" to true,
                 "gemini-flash-lite-latest" to false
             )
 
@@ -161,7 +207,7 @@ object MeeraInfoPanel {
                             MeeraDebugLog.log("INFO_SEARCH", "$model (search=$useSearchTool) -> $lastErr")
                             if (resp.code == 429 || resp.code == 503) {
                                 hit429++
-                                needBackoffMs = if (hit429 == 1) 1800L else 2600L
+                                needBackoffMs = if (hit429 == 1) 1400L else 2200L
                             }
                             return@use
                         }
@@ -187,7 +233,7 @@ object MeeraInfoPanel {
                                 val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
                                 val uri = web.optString("uri", "").trim()
                                 val title = web.optString("title", "").trim().ifBlank {
-                                    uri.removePrefix("https://").removePrefix("http://").take(36)
+                                    MeeraWebLens.extractDomain(uri)
                                 }
                                 if (uri.startsWith("http") && uri !in foundSources) {
                                     foundSources[uri] = InfoSourceLink(title, uri)
@@ -224,22 +270,24 @@ object MeeraInfoPanel {
                 append("🌐 [").append(parsed.title).append("]\n")
                 append(parsed.summary).append("\n")
                 parsed.cards.take(5).forEach { c ->
-                    append("\n• ").append(c.headline).append(": ").append(c.detail)
+                    append("\n• ").append(c.headline)
+                    if (c.price.isNotBlank()) append(" (").append(c.price).append(")")
+                    append(": ").append(c.detail)
                 }
                 if (parsed.sources.isNotEmpty()) {
                     append("\n\n🔗 Sources: ").append(parsed.sources.take(3).joinToString(", ") { it.title })
                 }
             }
-            MeeraAgentFactory.onDeliverToChat?.invoke("Live Info ($usedModel)", chatSummary)
+            MeeraAgentFactory.onDeliverToChat?.invoke("Deep Research ($usedModel)", chatSummary)
             MeeraBackgroundMonitor.completeTask(bgId, true, "100% पूरा (${parsed.cards.size} कार्ड, ${parsed.sources.size} लिंक)", chatSummary)
 
             val spoken = parsed.summary.ifBlank {
-                parsed.cards.firstOrNull()?.let { "${it.headline}: ${it.detail}" } ?: "जानकारी स्क्रीन के Information Panel में दिखा दी है।"
+                parsed.cards.firstOrNull()?.let { "${it.headline}: ${it.detail}" } ?: "जानकारी स्क्रीन के Deep Research Panel में दिखा दी है।"
             }
             ToolExecutionResult(
                 true, "live_web_search",
                 spoken,
-                "VERIFIED_SUCCESS: Live search completed and Information Panel is now open on screen. Spoken summary: $spoken"
+                "VERIFIED_SUCCESS: Live research completed and Deep Research Results panel is now open on screen. Spoken summary: $spoken"
             )
         } catch (e: Exception) {
             loadingFlow.value = false
@@ -273,13 +321,26 @@ object MeeraInfoPanel {
                 line.startsWith("ITEM:", ignoreCase = true) -> {
                     val body = line.substringAfter(":").trim()
                     if (body.contains("||")) {
-                        val h = body.substringBefore("||").trim()
-                        val d = body.substringAfter("||").trim()
+                        val parts = body.split("||").map { it.trim() }
+                        val h = parts.getOrElse(0) { "" }
+                        val d = parts.getOrElse(1) { "" }
+                        val rawP = parts.getOrElse(2) { "" }
+                        val pr = if (rawP.equals("NONE", ignoreCase = true) || rawP.equals("N/A", ignoreCase = true)) "" else rawP
+                        val linkedSrc = sources.getOrNull(cards.size)
                         if (h.isNotBlank() || d.isNotBlank()) {
-                            cards.add(InfoCardItem(h.ifBlank { "अपडेट" }, d.ifBlank { h }))
+                            cards.add(
+                                InfoCardItem(
+                                    headline = h.ifBlank { "अपडेट" },
+                                    detail = d.ifBlank { h },
+                                    price = pr,
+                                    sourceDomain = linkedSrc?.title ?: "",
+                                    url = linkedSrc?.url ?: ""
+                                )
+                            )
                         }
                     } else if (body.isNotBlank()) {
-                        cards.add(InfoCardItem("हाइलाइट", body))
+                        val linkedSrc = sources.getOrNull(cards.size)
+                        cards.add(InfoCardItem("हाइलाइट", body, "", linkedSrc?.title ?: "", linkedSrc?.url ?: ""))
                     }
                 }
                 else -> fallbackLines.add(line)
@@ -292,10 +353,11 @@ object MeeraInfoPanel {
         if (cards.isEmpty() && fallbackLines.size > 1) {
             fallbackLines.drop(1).take(5).forEachIndexed { idx, ln ->
                 val parts = ln.split(":", limit = 2)
+                val linkedSrc = sources.getOrNull(idx)
                 if (parts.size == 2 && parts[0].length <= 60) {
-                    cards.add(InfoCardItem(parts[0].trim(), parts[1].trim()))
+                    cards.add(InfoCardItem(parts[0].trim(), parts[1].trim(), "", linkedSrc?.title ?: "", linkedSrc?.url ?: ""))
                 } else {
-                    cards.add(InfoCardItem("अपडेट #${idx + 1}", ln))
+                    cards.add(InfoCardItem("अपडेट #${idx + 1}", ln, "", linkedSrc?.title ?: "", linkedSrc?.url ?: ""))
                 }
             }
         }
@@ -311,7 +373,8 @@ object MeeraInfoPanel {
             cards = cards,
             sources = sources,
             updatedAt = now,
-            grounded = grounded
+            grounded = grounded,
+            modeBadge = if (grounded) "Live Google Search" else "AI Summary"
         )
     }
 }
@@ -336,8 +399,8 @@ fun MeeraInfoPanelOverlay() {
             shape = RoundedCornerShape(24.dp),
             shadowElevation = 10.dp,
             modifier = Modifier
-                .fillMaxWidth(0.93f)
-                .fillMaxHeight(0.78f)
+                .fillMaxWidth(0.94f)
+                .fillMaxHeight(0.82f)
                 .border(1.2.dp, p.accentPrimary.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
         ) {
             Column(Modifier.padding(16.dp)) {
@@ -362,24 +425,44 @@ fun MeeraInfoPanelOverlay() {
                         }
                         Column(Modifier.weight(1f)) {
                             Text(
-                                currentData?.title ?: "Information Panel",
+                                currentData?.title ?: "Deep Research Results",
                                 color = p.textPrimary,
-                                fontSize = 16.sp,
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                if (loading) "Google Search से ताज़ा डेटा आ रहा है..."
-                                else if (currentData?.grounded == true) "Live Google Search • ${currentData.updatedAt}"
-                                else "AI Summary • ${currentData?.updatedAt ?: ""}",
+                                if (loading) "ताज़ा डेटा और सोर्स लिंक्स आ रहे हैं..."
+                                else "${currentData?.modeBadge?.ifBlank { if (currentData.grounded) "Live Search" else "AI Summary" } ?: "Live Search"} • ${currentData?.updatedAt ?: ""}",
                                 color = if (loading) p.warning else p.accentSuccess,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (currentData != null && !loading && currentData.query.isNotBlank()) {
+                            Surface(
+                                color = p.accentPrimary.copy(alpha = 0.14f),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .border(1.dp, p.accentPrimary.copy(alpha = 0.45f), CircleShape)
+                                    .clickable {
+                                        val startUrl = currentData.sources.firstOrNull()?.url
+                                            ?: MeeraWebLens.buildStartUrl("", currentData.query, currentData.query)
+                                        MeeraInfoPanel.closePanel()
+                                        MeeraWebLens.openManual(startUrl, currentData.title)
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Language, contentDescription = "Live Web Lens", tint = p.accentPrimary, modifier = Modifier.size(17.dp))
+                                }
+                            }
+                        }
                         if (currentData != null && !loading) {
                             Surface(
                                 color = p.card,
@@ -390,7 +473,11 @@ fun MeeraInfoPanelOverlay() {
                                     .clickable {
                                         val fullTxt = buildString {
                                             append(currentData.title).append("\n\n").append(currentData.summary).append("\n")
-                                            currentData.cards.forEach { append("\n• ${it.headline}: ${it.detail}") }
+                                            currentData.cards.forEach {
+                                                append("\n• ${it.headline}")
+                                                if (it.price.isNotBlank()) append(" (${it.price})")
+                                                append(": ${it.detail}")
+                                            }
                                             if (currentData.sources.isNotEmpty()) {
                                                 append("\n\nSources:\n")
                                                 currentData.sources.forEach { append("- ${it.title}: ${it.url}\n") }
@@ -398,7 +485,7 @@ fun MeeraInfoPanelOverlay() {
                                         }
                                         val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                         cb.setPrimaryClip(ClipData.newPlainText("MeeraInfoPanel", fullTxt))
-                                        Toast.makeText(ctx, "पूरी जानकारी कॉपी हो गई!", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(ctx, "पूरी रिसर्च कॉपी हो गई!", Toast.LENGTH_SHORT).show()
                                     }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -444,7 +531,7 @@ fun MeeraInfoPanelOverlay() {
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(Icons.Rounded.Search, contentDescription = null, tint = p.accentPrimary, modifier = Modifier.size(22.dp))
-                                Text("लाइव इंटरनेट सर्च और न्यूज़ कार्ड्स तैयार हो रहे हैं…", color = p.textPrimary, fontSize = 13.5.sp)
+                                Text("लाइव इंटरनेट रिसर्च और क्लिकेबल कार्ड्स तैयार हो रहे हैं…", color = p.textPrimary, fontSize = 13.5.sp)
                             }
                         }
                     } else if (currentData == null) {
@@ -454,9 +541,9 @@ fun MeeraInfoPanelOverlay() {
                             modifier = Modifier.fillMaxWidth().border(1.dp, p.cardBorder, RoundedCornerShape(16.dp))
                         ) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("कोई लाइव सर्च डेटा नहीं है", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+                                Text("कोई लाइव रिसर्च डेटा नहीं है", color = p.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
                                 Text(
-                                    "मीरा से बोलें — \"आज की AI न्यूज़ बताओ\", \"क्रिकेट स्कोर बताओ\" या \"मौसम कैसा है\" — ताज़ा कार्ड्स और लिंक यहाँ खुल जाएँगे।",
+                                    "मीरा से बोलें — \"Amazon पर best 5G phone के रेट देखो\", \"आज की AI न्यूज़ बताओ\" या \"मौसम कैसा है\" — लाइव कार्ड्स और लिंक यहाँ खुल जाएँगे।",
                                     color = p.textSecondary,
                                     fontSize = 12.5.sp
                                 )
@@ -474,7 +561,7 @@ fun MeeraInfoPanelOverlay() {
                                 Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = p.accentPrimary, modifier = Modifier.size(15.dp))
-                                        Text("क्विक समरी", color = p.accentPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        Text("Meera का निष्कर्ष (Smart Verdict)", color = p.accentPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                     }
                                     Text(currentData.summary, color = p.textPrimary, fontSize = 13.5.sp)
                                 }
@@ -482,26 +569,73 @@ fun MeeraInfoPanelOverlay() {
                         }
 
                         currentData.cards.forEachIndexed { idx, card ->
+                            val hasUrl = card.url.startsWith("http")
                             Surface(
                                 color = p.card,
                                 shape = RoundedCornerShape(16.dp),
                                 shadowElevation = if (p.isDark) 0.dp else 1.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .border(1.dp, p.cardBorder, RoundedCornerShape(16.dp))
-                            ) {
-                                Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        "${idx + 1}. ${card.headline}",
-                                        color = p.textPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
+                                    .border(1.dp, if (hasUrl) p.accentPrimary.copy(alpha = 0.35f) else p.cardBorder, RoundedCornerShape(16.dp))
+                                    .then(
+                                        if (hasUrl) Modifier.clickable {
+                                            MeeraInfoPanel.closePanel()
+                                            MeeraWebLens.openManual(card.url, card.headline)
+                                        } else Modifier
                                     )
+                            ) {
+                                Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "${idx + 1}. ${card.headline}",
+                                            color = p.textPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (card.price.isNotBlank()) {
+                                            Spacer(Modifier.width(6.dp))
+                                            Surface(
+                                                color = p.accentSuccess.copy(alpha = 0.16f),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Text(
+                                                    card.price,
+                                                    color = p.accentSuccess,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
                                         card.detail,
                                         color = p.textSecondary,
                                         fontSize = 12.5.sp
                                     )
+                                    if (card.sourceDomain.isNotBlank() || hasUrl) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                card.sourceDomain.ifBlank { MeeraWebLens.extractDomain(card.url) },
+                                                color = p.accentSuccess,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (hasUrl) {
+                                                Icon(Icons.Rounded.OpenInNew, contentDescription = null, tint = p.accentSuccess, modifier = Modifier.size(12.dp))
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -509,7 +643,7 @@ fun MeeraInfoPanelOverlay() {
                         if (currentData.sources.isNotEmpty()) {
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                "वेरीफाइड सोर्स लिंक्स (${currentData.sources.size})",
+                                "वेरीफाइड सोर्स लिंक्स (${currentData.sources.size}) — टैप करके खोलें",
                                 color = p.accentSuccess,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
@@ -537,7 +671,13 @@ fun MeeraInfoPanelOverlay() {
                                     ) {
                                         Column(Modifier.weight(1f)) {
                                             Text(src.title, color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text(src.url, color = p.textSecondary, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(
+                                                MeeraWebLens.extractDomain(src.url),
+                                                color = p.accentSuccess,
+                                                fontSize = 10.5.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                         Spacer(Modifier.width(8.dp))
                                         Icon(Icons.Rounded.OpenInNew, contentDescription = "Open", tint = p.accentSuccess, modifier = Modifier.size(16.dp))

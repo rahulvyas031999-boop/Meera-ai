@@ -1,0 +1,1094 @@
+package com.meraai.app
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.flow.MutableStateFlow
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.lang.ref.WeakReference
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+data class WebLensCursor(
+    val xFrac: Float = 0.5f,
+    val yFrac: Float = 0.35f,
+    val label: String = "",
+    val active: Boolean = false,
+    val clicking: Boolean = false
+)
+
+data class WebLensState(
+    val visible: Boolean = false,
+    val running: Boolean = false,
+    val manualControl: Boolean = false,
+    val goal: String = "",
+    val currentUrl: String = "",
+    val currentDomain: String = "",
+    val pageProgress: Int = 0,
+    val step: Int = 0,
+    val maxSteps: Int = 6,
+    val actionText: String = "",
+    val cursor: WebLensCursor = WebLensCursor()
+)
+
+/**
+ * Meera Web Lens — Original Autonomous In-App Browser Agent + Direct YouTube Video-ID Resolver + Instant Maps Nav.
+ * Zero extra APK bloat (uses native Android WebView + fast `gemini-flash-lite-latest` compact DOM agent).
+ */
+object MeeraWebLens {
+    val stateFlow = MutableStateFlow(WebLensState())
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(16, TimeUnit.SECONDS)
+        .build()
+
+    @Volatile private var webViewRef: WeakReference<WebView>? = null
+    @Volatile private var pendingPageLatch: CountDownLatch? = null
+    @Volatile private var pendingLoadUrl: String = ""
+    @Volatile private var runGen: Long = 0L
+
+    private const val MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+    private const val DESKTOP_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+    fun attachWebView(wv: WebView) {
+        webViewRef = WeakReference(wv)
+        val urlToLoad = pendingLoadUrl
+        if (urlToLoad.isNotBlank()) {
+            pendingLoadUrl = ""
+            wv.loadUrl(urlToLoad)
+        }
+    }
+
+    fun detachWebView() {
+        webViewRef = null
+    }
+
+    fun onPageStarted(url: String) {
+        val dom = extractDomain(url)
+        stateFlow.value = stateFlow.value.copy(currentUrl = url, currentDomain = dom, pageProgress = 20)
+    }
+
+    fun onPageProgress(progress: Int) {
+        stateFlow.value = stateFlow.value.copy(pageProgress = progress.coerceIn(0, 100))
+    }
+
+    fun onPageLoaded(url: String) {
+        val dom = extractDomain(url)
+        stateFlow.value = stateFlow.value.copy(currentUrl = url, currentDomain = dom, pageProgress = 100)
+        pendingPageLatch?.countDown()
+    }
+
+    fun openManual(url: String = "[https://www.google.com](https://www.google.com)", title: String = "Live Web Browser") {
+        runGen++
+        val target = normalizeUrl(url)
+        pendingLoadUrl = target
+        stateFlow.value = WebLensState(
+            visible = true,
+            running = false,
+            manualControl = true,
+            goal = title,
+            currentUrl = target,
+            currentDomain = extractDomain(target),
+            actionText = "मैन्युअल कंट्रोल चालू है — आप खुद ब्राउज़ कर सकते हैं"
+        )
+        webViewRef?.get()?.let { wv ->
+            mainHandler.post {
+                pendingLoadUrl = ""
+                wv.loadUrl(target)
+            }
+        }
+    }
+
+    fun takeManualControl() {
+        runGen++
+        stateFlow.value = stateFlow.value.copy(
+            running = false,
+            manualControl = true,
+            actionText = "✋ अब कंट्रोल आपके पास है — आराम से स्क्रॉल या क्लिक करें",
+            cursor = WebLensCursor(active = false)
+        )
+    }
+
+    fun reloadCurrent() {
+        webViewRef?.get()?.let { wv -> mainHandler.post { wv.reload() } }
+    }
+
+    fun close() {
+        runGen++
+        pendingPageLatch?.countDown()
+        stateFlow.value = WebLensState(visible = false)
+    }
+
+    fun extractDomain(url: String): String {
+        return try {
+            Uri.parse(url).host.orEmpty().removePrefix("www.").removePrefix("m.").ifBlank { "web" }
+        } catch (_: Exception) {
+            "web"
+        }
+    }
+
+    private fun normalizeUrl(raw: String): String {
+        val t = raw.trim()
+        return when {
+            t.startsWith("https://", ignoreCase = true) -> t
+            t.startsWith("http://", ignoreCase = true) -> "https://" + t.substring(7)
+            t.contains(".") && !t.contains(" ") -> "https://$t"
+            else -> "[https://www.google.com/search?q=](https://www.google.com/search?q=)" + URLEncoder.encode(t.ifBlank { "India news" }, "UTF-8")
+        }
+    }
+
+    /** Direct URL Teleport: jumps straight to target site live search URL in Step 1 (saves 3-4 slow LLM turns!) */
+    fun buildStartUrl(site: String, query: String, goal: String): String {
+        val cleanSite = site.trim().lowercase(Locale.ROOT)
+        val q = query.trim().ifBlank { goal.trim() }
+        val enc = URLEncoder.encode(q, "UTF-8")
+
+        if (cleanSite.startsWith("http://") || cleanSite.startsWith("https://")) {
+            return normalizeUrl(cleanSite)
+        }
+        val combinedLow = "$cleanSite ${goal.lowercase(Locale.ROOT)}"
+        return when {
+            combinedLow.contains("amazon") -> "[https://www.amazon.in/s?k=$enc](https://www.amazon.in/s?k=$enc)"
+            combinedLow.contains("flipkart") -> "[https://www.flipkart.com/search?q=$enc](https://www.flipkart.com/search?q=$enc)"
+            combinedLow.contains("myntra") -> "[https://www.myntra.com/$](https://www.myntra.com/$){q.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-")}"
+            combinedLow.contains("meesho") -> "[https://www.meesho.com/search?q=$enc](https://www.meesho.com/search?q=$enc)"
+            combinedLow.contains("daraz") -> "[https://www.daraz.com.bd/catalog/?q=$enc](https://www.daraz.com.bd/catalog/?q=$enc)"
+            combinedLow.contains("wikipedia") || combinedLow.contains("wiki") -> "[https://en.wikipedia.org/w/index.php?search=$enc](https://en.wikipedia.org/w/index.php?search=$enc)"
+            combinedLow.contains("cricbuzz") -> "[https://m.cricbuzz.com/](https://m.cricbuzz.com/)"
+            combinedLow.contains("imdb") -> "[https://m.imdb.com/find/?q=$enc](https://m.imdb.com/find/?q=$enc)"
+            cleanSite.contains(".") && !cleanSite.contains(" ") -> "https://$cleanSite"
+            else -> "[https://www.google.com/search?q=$enc](https://www.google.com/search?q=$enc)"
+        }
+    }
+
+    /**
+     * Direct YouTube Organic Video-ID Resolver (<0.8s):
+     * Parses YouTube live `videoRenderer` JSON (automatically skips `adSlotRenderer` / Sponsored Ads!).
+     */
+    fun fetchTopYoutubeVideoId(query: String): Pair<String, String>? {
+        val clean = query.trim()
+        if (clean.isBlank()) return null
+        return try {
+            val enc = URLEncoder.encode(clean, "UTF-8")
+            val req = Request.Builder()
+                .url("[https://www.youtube.com/results?search_query=$enc](https://www.youtube.com/results?search_query=$enc)")
+                .header("User-Agent", DESKTOP_UA)
+                .header("Accept-Language", "en-IN,en;q=0.9,hi;q=0.8")
+                .get()
+                .build()
+            val fastClient = http.newBuilder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(4, TimeUnit.SECONDS)
+                .build()
+            fastClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val html = resp.body?.string() ?: return null
+                val rx = Regex("\"videoRenderer\"\\s*:\\s*\\{\\s*\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\".*?\"title\"\\s*:\\s*\\{\\s*\"runs\"\\s*:\\s*\\[\\s*\\{\\s*\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])+)\"")
+                val m = rx.find(html) ?: return null
+                val vid = m.groupValues[1]
+                val rawTitle = m.groupValues[2]
+                val decodedTitle = try {
+                    JSONObject("{\"t\":\"$rawTitle\"}").optString("t", clean)
+                } catch (_: Exception) {
+                    rawTitle
+                }
+                MeeraDebugLog.log("YT_DIRECT", "Resolved top organic videoId=$vid title='$decodedTitle'")
+                vid to decodedTitle
+            }
+        } catch (e: Exception) {
+            MeeraDebugLog.log("YT_DIRECT", "Fallback to search page (${e.javaClass.simpleName})")
+            null
+        }
+    }
+
+    /** Instant Turn-by-Turn Google Maps Navigation (<0.3s, Zero-LLM Fast Path) */
+    fun launchMapsNavigation(ctx: Context, destination: String, mode: String = "driving"): ToolExecutionResult {
+        val cleanDest = destination
+            .replace(Regex("(?i)(का रास्ता लगाओ|रास्ता लगाओ|मैप में सेट करो|मैप सेट करो|नेविगेशन चालू करो|location set karo|map me set karo|navigate to|directions to)"), "")
+            .trim()
+            .ifBlank { destination.trim() }
+        if (cleanDest.isBlank()) {
+            return ToolExecutionResult(true, "navigate_maps", "कहाँ का रास्ता लगाना है, जगह का नाम बताइए?", "ERROR: empty destination")
+        }
+        val modeLow = mode.lowercase(Locale.ROOT)
+        val modeCode = when {
+            modeLow.contains("bike") || modeLow.contains("two") || modeLow.contains("scooter") -> "l"
+            modeLow.contains("walk") || modeLow.contains("paidal") -> "w"
+            modeLow.contains("cycle") -> "b"
+            else -> "d"
+        }
+        val enc = URLEncoder.encode(cleanDest, "UTF-8")
+        return try {
+            val navUri = Uri.parse("google.navigation:q=$enc&mode=$modeCode")
+            val mapsIntent = Intent(Intent.ACTION_VIEW, navUri).apply {
+                setPackage("com.google.android.apps.maps")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                ctx.startActivity(mapsIntent)
+            } catch (_: Exception) {
+                val webUri = Uri.parse("[https://www.google.com/maps/dir/?api=1&destination=$enc](https://www.google.com/maps/dir/?api=1&destination=$enc)")
+                ctx.startActivity(Intent(Intent.ACTION_VIEW, webUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            MeeraDebugLog.log("MAPS_NAV", "Started turn-by-turn navigation -> '$cleanDest' (mode=$modeCode)")
+            ToolExecutionResult(
+                true, "navigate_maps",
+                "$cleanDest के लिए Google Maps नेविगेशन शुरू कर दिया है, ध्यान से जाइएगा!",
+                "VERIFIED_SUCCESS: Google Maps turn-by-turn navigation launched for '$cleanDest' (mode=$modeCode)."
+            )
+        } catch (e: Exception) {
+            ToolExecutionResult(true, "navigate_maps", "Google Maps खोलने में दिक्कत आई।", "ERROR: ${e.message}")
+        }
+    }
+
+    private fun bringMeeraToFront(ctx: Context) {
+        val i = Intent(ctx, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+        }
+        try {
+            val a11y = MeeraAccessibilityService.instance
+            if (a11y != null) {
+                a11y.startActivity(i)
+                return
+            }
+        } catch (_: Throwable) {}
+        try { ctx.startActivity(i) } catch (_: Throwable) {}
+    }
+
+    private fun waitForWebView(timeoutMs: Long = 3500L): WebView? {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            webViewRef?.get()?.let { return it }
+            try { Thread.sleep(100L) } catch (_: Exception) { break }
+        }
+        return webViewRef?.get()
+    }
+
+    private fun loadUrlAndSettle(wv: WebView, url: String, maxWaitMs: Long = 6500L) {
+        val latch = CountDownLatch(1)
+        pendingPageLatch = latch
+        mainHandler.post {
+            try { wv.loadUrl(url) } catch (_: Throwable) { latch.countDown() }
+        }
+        try { latch.await(maxWaitMs, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+        pendingPageLatch = null
+        try { Thread.sleep(1100L) } catch (_: Exception) {}
+    }
+
+    private fun evalJsSync(wv: WebView, script: String, timeoutMs: Long = 3000L): String {
+        val latch = CountDownLatch(1)
+        var rawOut = ""
+        mainHandler.post {
+            try {
+                wv.evaluateJavascript(script) { res ->
+                    rawOut = res ?: ""
+                    latch.countDown()
+                }
+            } catch (_: Throwable) {
+                latch.countDown()
+            }
+        }
+        try { latch.await(timeoutMs, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+        if (rawOut.isBlank() || rawOut == "null") return ""
+        return try {
+            JSONObject("{\"v\":$rawOut}").optString("v", rawOut)
+        } catch (_: Exception) {
+            rawOut.trim('"')
+        }
+    }
+
+    private val domExtractJs = listOf(
+        "(function(){",
+        "try {",
+        "  var vw = Math.max(window.innerWidth || 360, 1);",
+        "  var vh = Math.max(window.innerHeight || 640, 1);",
+        "  var els = [];",
+        "  var nodes = document.querySelectorAll('a,button,input,[role=button],[role=link]');",
+        "  var id = 0;",
+        "  for (var i = 0; i < nodes.length && els.length < 24; i++) {",
+        "    var el = nodes[i];",
+        "    var r = el.getBoundingClientRect();",
+        "    if (r.width < 12 || r.height < 12 || r.bottom < 0 || r.top > vh) continue;",
+        "    var txt = (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('placeholder') || '').replace(/\\s+/g,' ').trim();",
+        "    if (!txt && el.tagName !== 'INPUT') continue;",
+        "    id++;",
+        "    el.setAttribute('data-meera-id', String(id));",
+        "    els.push({id:id, tag:el.tagName.toLowerCase(), t:txt.slice(0,68), u:(el.href||'').slice(0,140), x:Math.round(((r.left+r.width/2)/vw)*1000)/1000, y:Math.round(((r.top+r.height/2)/vh)*1000)/1000});",
+        "  }",
+        "  var lines = (document.body ? (document.body.innerText || '') : '').split(/\\n+/).map(function(s){return s.replace(/\\s+/g,' ').trim();}).filter(function(s){return s.length >= 3;}).slice(0, 55);",
+        "  return JSON.stringify({title:(document.title||'').slice(0,100), url:location.href, text:lines.join(' | ').slice(0,2200), els:els});",
+        "} catch(e) {",
+        "  return JSON.stringify({title:'', url:location.href, text:'', els:[]});",
+        "}",
+        "})();"
+    ).joinToString("\n")
+
+    private fun clickElementJs(id: Int): String = listOf(
+        "(function(){",
+        "  var el = document.querySelector('[data-meera-id=\"$id\"]');",
+        "  if (!el) return 'not_found';",
+        "  try { el.scrollIntoView({block:'center'}); } catch(e){}",
+        "  try { el.focus(); el.click(); return 'clicked'; } catch(e){ return 'err'; }",
+        "})();"
+    ).joinToString("\n")
+
+    private fun typeElementJs(id: Int, text: String, submit: Boolean): String {
+        val safeTxt = JSONObject.quote(text)
+        return listOf(
+            "(function(){",
+            "  var el = document.querySelector('[data-meera-id=\"$id\"]');",
+            "  if (!el) return 'not_found';",
+            "  try {",
+            "    el.focus();",
+            "    el.value = $safeTxt;",
+            "    el.dispatchEvent(new Event('input', {bubbles:true}));",
+            "    el.dispatchEvent(new Event('change', {bubbles:true}));",
+            "    if (${if (submit) "true" else "false"}) {",
+            "      if (el.form) el.form.submit();",
+            "      else el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', code:'Enter', keyCode:13, bubbles:true}));",
+            "    }",
+            "    return 'typed';",
+            "  } catch(e){ return 'err'; }",
+            "})();"
+        ).joinToString("\n")
+    }
+
+    private fun scrollJs(dir: String): String {
+        val sign = if (dir == "up") -0.65 else 0.65
+        return "(function(){ window.scrollBy({top: Math.round((window.innerHeight||640)*$sign), behavior:'smooth'}); return 'scrolled'; })();"
+    }
+
+    private fun decideNextWebStep(
+        apiKey: String,
+        goal: String,
+        step: Int,
+        maxSteps: Int,
+        domJson: String,
+        historyNote: String
+    ): JSONObject? {
+        val sys = listOf(
+            "You are Meera Web Lens, a fast autonomous mobile browser agent for Indian users.",
+            "Look at the LIVE WEBPAGE DATA (title, url, visible text with prices/specs, and interactive elements `els` with `id`, `t`, `u`).",
+            "Decide the single best next action as STRICT JSON ONLY:",
+            "1. If the visible page ALREADY has enough real facts/prices/products to answer the user's goal (or if step >= ${maxSteps - 1}), return IMMEDIATELY:",
+            "   {\"action\":\"done\",\"title\":\"Short crisp title (max 6 words)\",\"verdict\":\"2-3 crisp conversational Hinglish sentences summarizing real prices/findings + smart advice (e.g. replica warning or best value pick)\",\"items\":[{\"headline\":\"Product or News Title\",\"detail\":\"Key specs/rating/facts in 1 line\",\"price\":\"₹... or empty\",\"url\":\"matching url from els or current page url\"}],\"note\":\"Finishing research\"}",
+            "2. To scroll down and read more products/prices:",
+            "   {\"action\":\"scroll\",\"direction\":\"down\",\"note\":\"Scrolling for more prices...\"}",
+            "3. To click a useful link/product/button from `els`:",
+            "   {\"action\":\"click\",\"id\":5,\"note\":\"Opening product details...\"}",
+            "4. To type into a search input from `els`:",
+            "   {\"action\":\"type\",\"id\":2,\"text\":\"search query\",\"submit\":true,\"note\":\"Searching on page...\"}",
+            "5. To jump directly to a better URL:",
+            "   {\"action\":\"open_url\",\"url\":\"https://...\",\"note\":\"Opening target website...\"}",
+            "RULES:",
+            "- Be FAST: if search results & prices are already visible on Step 1 or Step 2, extract 3-5 real items and return \"done\" immediately!",
+            "- NEVER invent fake prices or fake URLs — only use data visible in the webpage text/els.",
+            "- Keep `verdict` warm, practical, and natural Hinglish for Meera to speak aloud."
+        ).joinToString("\n")
+
+        val userMsg = "GOAL: $goal\nSTEP: $step/$maxSteps\nHISTORY: $historyNote\nLIVE PAGE:\n${domJson.take(3600)}"
+        val body = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userMsg)))))
+            .put("generationConfig", JSONObject()
+                .put("responseMimeType", "application/json")
+                .put("temperature", 0.1)
+                .put("maxOutputTokens", 700))
+
+        val models = listOf("gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-helium")
+        for (m in models) {
+            try {
+                val req = Request.Builder()
+                    .url("[https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent](https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent)")
+                    .header("x-goog-api-key", apiKey)
+                    .post(body.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val root = JSONObject(resp.body!!.string())
+                    val parts = root.optJSONArray("candidates")?.optJSONObject(0)
+                        ?.optJSONObject("content")?.optJSONArray("parts") ?: return@use
+                    val sb = StringBuilder()
+                    for (i in 0 until parts.length()) {
+                        sb.append(parts.optJSONObject(i)?.optString("text", "") ?: "")
+                    }
+                    val clean = sb.toString().trim()
+                        .removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+                    if (clean.startsWith("{")) {
+                        return JSONObject(clean)
+                    }
+                }
+            } catch (e: Exception) {
+                MeeraDebugLog.log("WEB_LENS", "$m step decision error: ${e.javaClass.simpleName}")
+            }
+        }
+        return null
+    }
+
+    fun runAutonomousTask(ctx: Context, goal: String, site: String = "", query: String = ""): ToolExecutionResult {
+        val cleanGoal = goal.trim().ifBlank { query.trim() }
+        if (cleanGoal.isBlank()) {
+            return ToolExecutionResult(true, "live_browse_web", "वेबसाइट पर क्या ढूँढना है बताइए?", "ERROR: empty browsing goal")
+        }
+        val apiKey = Prefs(ctx).getTaskApiKey()
+        if (apiKey.isBlank()) {
+            return ToolExecutionResult(true, "live_browse_web", "पहले Gemini API Key डालें।", "ERROR: Missing API Key")
+        }
+
+        val myGen = ++runGen
+        val startUrl = buildStartUrl(site, query.ifBlank { cleanGoal }, cleanGoal)
+        val startDom = extractDomain(startUrl)
+        val bgId = MeeraBackgroundMonitor.startTask(
+            title = "Web Lens: ${cleanGoal.take(36)}",
+            category = "Live Browser Agent",
+            modelUsed = "gemini-flash-lite-latest",
+            initialStep = "$startDom खोल रही हूँ...",
+            initialPercent = 15
+        )
+
+        bringMeeraToFront(ctx)
+        pendingLoadUrl = startUrl
+        stateFlow.value = WebLensState(
+            visible = true,
+            running = true,
+            manualControl = false,
+            goal = cleanGoal,
+            currentUrl = startUrl,
+            currentDomain = startDom,
+            pageProgress = 15,
+            step = 1,
+            maxSteps = 6,
+            actionText = "$startDom पर लाइव सर्च खोल रही हूँ...",
+            cursor = WebLensCursor(0.5f, 0.22f, "Opening $startDom...", active = true)
+        )
+
+        val wv = waitForWebView(3500L)
+        if (wv == null) {
+            stateFlow.value = WebLensState(visible = false)
+            MeeraBackgroundMonitor.completeTask(bgId, true, "WebView बंद था — Live Search Panel से परिणाम दिखाए")
+            return MeeraInfoPanel.searchAndShow(ctx, "$site $query $cleanGoal".trim(), cleanGoal.take(32))
+        }
+
+        if (pendingLoadUrl.isNotBlank()) {
+            pendingLoadUrl = ""
+            loadUrlAndSettle(wv, startUrl)
+        } else {
+            try { Thread.sleep(2400L) } catch (_: Exception) {}
+        }
+
+        val historyNotes = mutableListOf("Opened $startUrl")
+        val maxSteps = 6
+
+        for (step in 1..maxSteps) {
+            val st = stateFlow.value
+            if (myGen != runGen || !st.visible) {
+                MeeraBackgroundMonitor.completeTask(bgId, false, "यूज़र ने ब्राउज़र बंद किया")
+                return ToolExecutionResult(true, "live_browse_web", "ठीक है, लाइव ब्राउज़र बंद कर दिया है।", "CANCELLED_BY_USER")
+            }
+            if (st.manualControl) {
+                MeeraBackgroundMonitor.completeTask(bgId, true, "यूज़र ने Manual Control लिया")
+                return ToolExecutionResult(
+                    true, "live_browse_web",
+                    "ठीक है, कंट्रोल अब आपके पास है—आप आराम से वेबसाइट देख सकते हैं!",
+                    "HANDOFF_TO_USER: User tapped Take Control in Meera Web Lens."
+                )
+            }
+
+            stateFlow.value = stateFlow.value.copy(
+                step = step,
+                actionText = "पेज पढ़ रही हूँ (Step $step/$maxSteps)...",
+                cursor = stateFlow.value.cursor.copy(active = true, clicking = false, label = "Reading page...")
+            )
+
+            val domStr = evalJsSync(wv, domExtractJs, 3200L)
+            val domObj = try { JSONObject(domStr) } catch (_: Exception) { JSONObject() }
+            val pageText = domObj.optString("text", "")
+            val pageUrl = domObj.optString("url", stateFlow.value.currentUrl).ifBlank { startUrl }
+            val pageLow = pageText.lowercase(Locale.ROOT)
+
+            val blocked = pageText.length < 70 ||
+                pageLow.contains("enter the characters you see") ||
+                pageLow.contains("unusual traffic from your computer") ||
+                pageLow.contains("verify you are human") ||
+                pageLow.contains("are you a human")
+            if (blocked && step <= 2) {
+                MeeraDebugLog.log("WEB_LENS", "Page thin/CAPTCHA on ${extractDomain(pageUrl)} -> blending with Grounded Deep Research")
+                stateFlow.value = WebLensState(visible = false)
+                MeeraBackgroundMonitor.completeTask(bgId, true, "साइट ने कैप्चा दिखाया -> Live Google Research से सटीक डेटा निकाला")
+                return MeeraInfoPanel.searchAndShow(
+                    ctx,
+                    listOf(site, query.ifBlank { cleanGoal }).filter { it.isNotBlank() }.joinToString(" "),
+                    cleanGoal.take(32)
+                )
+            }
+
+            val decision = decideNextWebStep(
+                apiKey = apiKey,
+                goal = cleanGoal,
+                step = step,
+                maxSteps = maxSteps,
+                domJson = domStr,
+                historyNote = historyNotes.takeLast(4).joinToString(" -> ")
+            )
+
+            if (myGen != runGen || !stateFlow.value.visible || stateFlow.value.manualControl) {
+                return ToolExecutionResult(true, "live_browse_web", "कंट्रोल आपके पास है।", "HANDOFF_OR_CLOSED")
+            }
+
+            if (decision == null) {
+                break
+            }
+
+            val act = decision.optString("action", "done").lowercase(Locale.ROOT)
+            val note = decision.optString("note", "").ifBlank { "Working..." }
+
+            when (act) {
+                "done" -> {
+                    val title = decision.optString("title", cleanGoal.take(32)).trim().ifBlank { cleanGoal.take(32) }
+                    val verdict = decision.optString("verdict", "").trim()
+                    val itemsArr = decision.optJSONArray("items")
+                    val cards = mutableListOf<InfoCardItem>()
+                    val sourcesMap = LinkedHashMap<String, InfoSourceLink>()
+                    val curDom = extractDomain(pageUrl)
+                    sourcesMap[pageUrl] = InfoSourceLink(domObj.optString("title", curDom).ifBlank { curDom }, pageUrl)
+
+                    if (itemsArr != null) {
+                        for (k in 0 until itemsArr.length()) {
+                            val itObj = itemsArr.optJSONObject(k) ?: continue
+                            val hl = itObj.optString("headline", "").trim()
+                            val dt = itObj.optString("detail", "").trim()
+                            val pr = itObj.optString("price", "").trim()
+                            val u = itObj.optString("url", "").trim().ifBlank { pageUrl }
+                            val uNorm = if (u.startsWith("http")) u else pageUrl
+                            val dom = extractDomain(uNorm)
+                            if (hl.isNotBlank() || dt.isNotBlank()) {
+                                cards.add(InfoCardItem(hl.ifBlank { "रिज़ल्ट" }, dt.ifBlank { hl }, pr, dom, uNorm))
+                                if (uNorm !in sourcesMap) {
+                                    sourcesMap[uNorm] = InfoSourceLink(hl.ifBlank { dom }, uNorm)
+                                }
+                            }
+                        }
+                    }
+
+                    stateFlow.value = stateFlow.value.copy(
+                        running = false,
+                        actionText = "✅ जानकारी मिल गई! रिज़ल्ट कार्ड खुल रहा है...",
+                        cursor = WebLensCursor(0.5f, 0.5f, "Done!", active = true)
+                    )
+                    try { Thread.sleep(450L) } catch (_: Exception) {}
+                    if (myGen == runGen && !stateFlow.value.manualControl) {
+                        stateFlow.value = WebLensState(visible = false)
+                    }
+
+                    val spoken = verdict.ifBlank {
+                        cards.firstOrNull()?.let { "${it.headline} ${it.price} — ${it.detail}" }
+                            ?: "लाइव ब्राउज़र से जानकारी निकालकर स्क्रीन पर दिखा दी है।"
+                    }
+                    MeeraInfoPanel.showFromBrowserAgent(
+                        query = cleanGoal,
+                        title = title,
+                        summary = spoken,
+                        cards = cards,
+                        sources = sourcesMap.values.toList(),
+                        modeBadge = "Live Web Lens • $curDom"
+                    )
+                    MeeraBackgroundMonitor.completeTask(bgId, true, "100% पूरा (${cards.size} लाइव कार्ड)", spoken)
+                    return ToolExecutionResult(
+                        true, "live_browse_web",
+                        spoken,
+                        "VERIFIED_SUCCESS: Live Web Lens browsed $curDom and opened Deep Research Results panel with ${cards.size} items. Speak this verdict naturally: $spoken"
+                    )
+                }
+
+                "click" -> {
+                    val targetId = decision.optInt("id", -1)
+                    val elsArr = domObj.optJSONArray("els")
+                    var cx = 0.5f
+                    var cy = 0.45f
+                    if (elsArr != null) {
+                        for (k in 0 until elsArr.length()) {
+                            val eo = elsArr.optJSONObject(k) ?: continue
+                            if (eo.optInt("id", -1) == targetId) {
+                                cx = eo.optDouble("x", 0.5).toFloat().coerceIn(0.08f, 0.92f)
+                                cy = eo.optDouble("y", 0.45).toFloat().coerceIn(0.08f, 0.92f)
+                                break
+                            }
+                        }
+                    }
+                    stateFlow.value = stateFlow.value.copy(
+                        actionText = "🖱️ $note",
+                        cursor = WebLensCursor(cx, cy, note, active = true, clicking = true)
+                    )
+                    try { Thread.sleep(360L) } catch (_: Exception) {}
+                    val latch = CountDownLatch(1)
+                    pendingPageLatch = latch
+                    evalJsSync(wv, clickElementJs(targetId), 2000L)
+                    try { latch.await(4200L, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+                    pendingPageLatch = null
+                    try { Thread.sleep(800L) } catch (_: Exception) {}
+                    historyNotes.add("Clicked #$targetId ($note)")
+                }
+
+                "type" -> {
+                    val targetId = decision.optInt("id", -1)
+                    val txt = decision.optString("text", query.ifBlank { cleanGoal })
+                    val sub = decision.optBoolean("submit", true)
+                    stateFlow.value = stateFlow.value.copy(
+                        actionText = "⌨️ $note",
+                        cursor = WebLensCursor(0.5f, 0.16f, "Typing: ${txt.take(22)}", active = true, clicking = true)
+                    )
+                    try { Thread.sleep(320L) } catch (_: Exception) {}
+                    val latch = CountDownLatch(1)
+                    pendingPageLatch = latch
+                    evalJsSync(wv, typeElementJs(targetId, txt, sub), 2200L)
+                    if (sub) {
+                        try { latch.await(4500L, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+                    }
+                    pendingPageLatch = null
+                    try { Thread.sleep(800L) } catch (_: Exception) {}
+                    historyNotes.add("Typed '$txt'")
+                }
+
+                "scroll" -> {
+                    val dir = decision.optString("direction", "down")
+                    stateFlow.value = stateFlow.value.copy(
+                        actionText = "📜 $note",
+                        cursor = WebLensCursor(0.5f, if (dir == "up") 0.30f else 0.72f, note, active = true)
+                    )
+                    evalJsSync(wv, scrollJs(dir), 2000L)
+                    try { Thread.sleep(850L) } catch (_: Exception) {}
+                    historyNotes.add("Scrolled $dir")
+                }
+
+                "open_url" -> {
+                    val nextUrl = normalizeUrl(decision.optString("url", startUrl))
+                    stateFlow.value = stateFlow.value.copy(
+                        actionText = "🌐 $note",
+                        cursor = WebLensCursor(0.5f, 0.14f, extractDomain(nextUrl), active = true)
+                    )
+                    loadUrlAndSettle(wv, nextUrl)
+                    historyNotes.add("Opened ${extractDomain(nextUrl)}")
+                }
+
+                else -> break
+            }
+        }
+
+        if (myGen == runGen && !stateFlow.value.manualControl) {
+            stateFlow.value = WebLensState(visible = false)
+        }
+        MeeraBackgroundMonitor.completeTask(bgId, true, "Live Google Research से परिणाम तैयार")
+        return MeeraInfoPanel.searchAndShow(
+            ctx,
+            listOf(site, query.ifBlank { cleanGoal }).filter { it.isNotBlank() }.joinToString(" "),
+            cleanGoal.take(32)
+        )
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun configureWebView(wv: WebView) {
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            loadWithOverviewMode = true
+            useWideViewPort = true
+            builtInZoomControls = true
+            displayZoomControls = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            userAgentString = MOBILE_UA
+        }
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                onPageProgress(newProgress)
+            }
+        }
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val u = request?.url?.toString().orEmpty()
+                if (u.startsWith("http://") || u.startsWith("https://")) return false
+                return true
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                if (!url.isNullOrBlank()) onPageStarted(url)
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                if (!url.isNullOrBlank()) onPageLoaded(url)
+            }
+        }
+    }
+}
+
+@Composable
+fun MeeraWebLensOverlay() {
+    val st by MeeraWebLens.stateFlow.collectAsState()
+    if (!st.visible) return
+
+    val p = LocalMeeraColors.current
+    val ctx = LocalContext.current
+
+    val animX by animateFloatAsState(
+        targetValue = st.cursor.xFrac.coerceIn(0.06f, 0.94f),
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "lens_cursor_x"
+    )
+    val animY by animateFloatAsState(
+        targetValue = st.cursor.yFrac.coerceIn(0.06f, 0.90f),
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "lens_cursor_y"
+    )
+    val pulseInf = rememberInfiniteTransition(label = "lens_pulse")
+    val pulseAlpha by pulseInf.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
+        label = "lens_alpha"
+    )
+
+    DisposableEffect(Unit) {
+        onDispose { MeeraWebLens.detachWebView() }
+    }
+
+    Dialog(
+        onDismissRequest = { MeeraWebLens.close() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+    ) {
+        Surface(
+            color = p.panel,
+            shape = RoundedCornerShape(24.dp),
+            shadowElevation = 14.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .fillMaxHeight(0.86f)
+                .border(1.4.dp, p.accentPrimary.copy(alpha = 0.75f), RoundedCornerShape(24.dp))
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(Brush.linearGradient(listOf(p.accentPrimary, p.accentSecondary))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                if (st.manualControl) Icons.Rounded.TouchApp else Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    "Meera Web Lens",
+                                    color = p.textPrimary,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                                Surface(
+                                    color = if (st.manualControl) p.accentSuccess.copy(alpha = 0.16f) else p.accentPrimary.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        if (st.manualControl) "Manual" else "Step ${st.step}/${st.maxSteps}",
+                                        color = if (st.manualControl) p.accentSuccess else p.accentPrimary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                st.currentDomain.ifBlank { "loading..." },
+                                color = p.textSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            color = p.card,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .border(1.dp, p.cardBorder, CircleShape)
+                                .clickable { MeeraWebLens.reloadCurrent() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Reload", tint = p.textPrimary, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        if (st.currentUrl.startsWith("http")) {
+                            Surface(
+                                color = p.card,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .border(1.dp, p.cardBorder, CircleShape)
+                                    .clickable {
+                                        try {
+                                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(st.currentUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        } catch (_: Exception) {
+                                            Toast.makeText(ctx, "ब्राउज़र नहीं खुल पाया", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.OpenInNew, contentDescription = "Open External", tint = p.accentPrimary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                        Surface(
+                            color = p.card,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(32.dp)
+                                .border(1.dp, p.cardBorder, CircleShape)
+                                .clickable { MeeraWebLens.close() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Close, contentDescription = "बंद करें", tint = p.textPrimary, modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    }
+                }
+
+                if (st.pageProgress in 1..99 || st.running) {
+                    LinearProgressIndicator(
+                        progress = { if (st.pageProgress in 1..99) st.pageProgress / 100f else 0.72f },
+                        modifier = Modifier.fillMaxWidth().height(2.5.dp),
+                        color = p.accentPrimary,
+                        trackColor = p.cardBorder
+                    )
+                } else {
+                    HorizontalDivider(color = p.cardBorder)
+                }
+
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(p.bg)
+                ) {
+                    val boxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                    val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+                    AndroidView(
+                        factory = { c ->
+                            WebView(c).apply {
+                                MeeraWebLens.configureWebView(this)
+                                MeeraWebLens.attachWebView(this)
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    if (st.running && !st.manualControl && st.cursor.active) {
+                        val pxX = (animX * boxW).roundToInt()
+                        val pxY = (animY * boxH).roundToInt()
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset((pxX - 24).coerceAtLeast(8), (pxY - 24).coerceAtLeast(8)) }
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (st.cursor.clicking) 36.dp else 28.dp)
+                                        .alpha(pulseAlpha)
+                                        .clip(CircleShape)
+                                        .background(p.accentPrimary.copy(alpha = 0.28f))
+                                        .border(2.5.dp, p.accentPrimary, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White)
+                                    )
+                                }
+                                if (st.cursor.label.isNotBlank()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Surface(
+                                        color = p.accentPrimary,
+                                        shape = RoundedCornerShape(10.dp),
+                                        shadowElevation = 4.dp
+                                    ) {
+                                        Text(
+                                            st.cursor.label.take(28),
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = p.cardBorder)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(
+                            if (st.manualControl) Icons.Rounded.Public else Icons.Rounded.SmartToy,
+                            contentDescription = null,
+                            tint = if (st.manualControl) p.accentSuccess else p.accentPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            st.actionText.ifBlank { st.goal },
+                            color = p.textPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    if (!st.manualControl && st.running) {
+                        Surface(
+                            color = p.accentPrimary,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.clickable { MeeraWebLens.takeManualControl() }
+                        ) {
+                            Text(
+                                "✋ खुद चलाएँ",
+                                color = Color.White,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+                    } else {
+                        Surface(
+                            color = p.accentSuccess.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .border(1.dp, p.accentSuccess.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                                .clickable { MeeraWebLens.close() }
+                        ) {
+                            Text(
+                                "✓ Done",
+                                color = p.accentSuccess,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

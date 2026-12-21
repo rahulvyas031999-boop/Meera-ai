@@ -476,6 +476,9 @@ fun Dashboard(vm: VoiceViewModel, onMic: () -> Unit, onOpenSetup: () -> Unit = {
                     DrawerMenuItem("Live Info Panel", Icons.Rounded.Public, "News", p.accentSecondary) {
                         scope.launch { drawer.close() }; MeeraInfoPanel.openPanel()
                     }
+                    DrawerMenuItem("Meera Web Lens", Icons.Rounded.AutoAwesome, "Agent", p.accentPrimary) {
+                        scope.launch { drawer.close() }; MeeraWebLens.openManual()
+                    }
                     val drawerTasks by MeeraDailyTasks.tasksFlow.collectAsState()
                     val drawerDone = drawerTasks.count { it.done }
                     DrawerMenuItem(
@@ -861,6 +864,7 @@ fun Dashboard(vm: VoiceViewModel, onMic: () -> Unit, onOpenSetup: () -> Unit = {
     }
 
     MeeraInfoPanelOverlay()
+    MeeraWebLensOverlay()
     MeeraAutoVisionOverlay(vm)
 
     val exportDialogState by MeeraRepoExporter.state.collectAsState()

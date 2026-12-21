@@ -580,6 +580,27 @@ object MeeraTools {
         )
         funcs.put(
             JSONObject()
+                .put("name", "live_browse_web")
+                .put("description", "Open Meera's interactive Live Web Lens autonomous in-app browser with animated cursor and Take Control button to visit websites (Amazon, Flipkart, Myntra, Daraz, Wikipedia, Google, etc.), check live product prices, compare options, and display clickable Deep Research cards. Use whenever Rahul asks to check prices on a shopping site, browse/inspect a website live, or do deep product/web research.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("goal", JSONObject().put("type", "STRING").put("description", "Clear goal of what to check or find, e.g. 'Check best 5G phone prices under 15000 on Amazon'"))
+                        .put("site", JSONObject().put("type", "STRING").put("description", "Optional target site or URL: amazon, flipkart, myntra, meesho, daraz, wikipedia, google, or https://..."))
+                        .put("query", JSONObject().put("type", "STRING").put("description", "Concise search keywords, e.g. 'best 5G phone under 15000'")))
+                    .put("required", JSONArray().put("goal")))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "navigate_maps")
+                .put("description", "Start instant turn-by-turn Google Maps navigation to any place, market, shop, city, or address (e.g. 'Jaipur railway station ka rasta lagao', 'Karimullah market map me set karo').")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("destination", JSONObject().put("type", "STRING").put("description", "Destination place name or address"))
+                        .put("mode", JSONObject().put("type", "STRING").put("description", "Optional travel mode: driving, two_wheeler, walking")))
+                    .put("required", JSONArray().put("destination")))
+        )
+        funcs.put(
+            JSONObject()
                 .put("name", "live_web_search")
                 .put("description", "Search live Google/web for latest news, AI news, cricket scores, weather, current prices, or real-time facts and automatically open Meera's visual Information Panel with structured cards and clickable source links.")
                 .put("parameters", JSONObject().put("type", "OBJECT")
@@ -1703,6 +1724,17 @@ object MeeraTools {
                     true, name, spoken,
                     "VERIFIED_SUCCESS: Exact local device time right now is $time12 ($periodHi) | Date: $dateStr | Timezone: ${tz.id} ($tzShort). Speak this exact local time naturally."
                 )
+            }
+            "live_browse_web" -> {
+                val g = args.optString("goal", "").trim()
+                val site = args.optString("site", "").trim()
+                val q = args.optString("query", "").trim()
+                MeeraWebLens.runAutonomousTask(ctx, g.ifBlank { q }, site, q)
+            }
+            "navigate_maps" -> {
+                val dest = args.optString("destination", "").trim()
+                val mode = args.optString("mode", "driving").trim()
+                MeeraWebLens.launchMapsNavigation(ctx, dest, mode)
             }
             "live_web_search" -> {
                 val q = args.optString("query", "").trim()
@@ -2906,7 +2938,31 @@ object MeeraTools {
                 }
             }
 
-            // Use ACTION_VIEW results URL + CLEAR_TOP so YouTube replaces any stale watch/comment state cleanly
+            // Fast-Path Direct YouTube Video-ID Auto-Play (<0.9s, skips Search page & Ads, works even without A11y!)
+            if (autoPlay && comment.isBlank()) {
+                val directVid = MeeraWebLens.fetchTopYoutubeVideoId(cleanQuery)
+                if (directVid != null) {
+                    val (vidId, vidTitle) = directVid
+                    val watchUri = Uri.parse("https://www.youtube.com/watch?v=$vidId")
+                    val directIntent = Intent(Intent.ACTION_VIEW, watchUri).apply {
+                        setPackage("com.google.android.youtube")
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    }
+                    try {
+                        ctx.startActivity(directIntent)
+                    } catch (_: Exception) {
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, watchUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                    val label = vidTitle.ifBlank { cleanQuery }
+                    return ToolExecutionResult(
+                        true, "youtube_search_and_play",
+                        "YouTube पर '$label' सीधे प्ले कर दिया है!",
+                        "VERIFIED_SUCCESS: Directly launched YouTube video player for '$label' (https://www.youtube.com/watch?v=$vidId)."
+                    )
+                }
+            }
+
+            // Fallback: ACTION_VIEW results URL + CLEAR_TOP so YouTube replaces any stale watch/comment state cleanly
             val resultsUri = Uri.parse("https://www.youtube.com/results?search_query=$encoded")
             val viewIntent = Intent(Intent.ACTION_VIEW, resultsUri).apply {
                 setPackage("com.google.android.youtube")
