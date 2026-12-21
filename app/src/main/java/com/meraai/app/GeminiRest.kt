@@ -181,14 +181,18 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
                 for ((role, text) in history) {
                     contents.put(JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", text))))
                 }
+                val genCfg = JSONObject().put("maxOutputTokens", 4096)
+                if (lv != null) genCfg.put("thinkingConfig", JSONObject().put("thinkingLevel", lv))
                 val body = JSONObject()
                     .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
                     .put("contents", contents)
-                if (lv != null) body.put("generationConfig", JSONObject().put("thinkingConfig", JSONObject().put("thinkingLevel", lv)))
+                    .put("generationConfig", genCfg)
                 val call = http.newCall(request(m, "streamGenerateContent", body, sse = true))
                 val handle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
                 try {
                     val resp = call.await().okOrThrow()
+                    var finishReason = ""
+                    val fullEmitted = StringBuilder()
                     resp.use { r ->
                         val src = r.body!!.source()
                         val buf = StringBuilder()
@@ -198,7 +202,10 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
                             if (!line.startsWith("data:")) continue
                             val payload = line.substring(5).trim()
                             if (payload.isEmpty() || payload == "[DONE]") continue
-                            val piece = textOf(JSONObject(payload))
+                            val chunkJson = try { JSONObject(payload) } catch (_: Exception) { continue }
+                            val fr = chunkJson.optJSONArray("candidates")?.optJSONObject(0)?.optString("finishReason", "")?.trim().orEmpty()
+                            if (fr.isNotEmpty()) finishReason = fr
+                            val piece = textOf(chunkJson)
                             if (piece.isEmpty()) continue
                             buf.append(piece)
                             while (true) {
@@ -206,11 +213,44 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
                                 if (cut < 0) break
                                 val s = buf.substring(0, cut).trim()
                                 buf.delete(0, cut)
-                                if (s.isNotEmpty()) { emitted = true; onSentence(s) }
+                                if (s.isNotEmpty()) {
+                                    emitted = true
+                                    fullEmitted.append(s).append(' ')
+                                    onSentence(s)
+                                }
                             }
                         }
                         val rest = buf.toString().trim()
-                        if (rest.isNotEmpty()) { emitted = true; onSentence(rest) }
+                        if (rest.isNotEmpty()) {
+                            emitted = true
+                            fullEmitted.append(rest)
+                            onSentence(rest)
+                        }
+                    }
+                    if (!emitted) {
+                        throw IOException("Empty stream response from $m (finishReason=${finishReason.ifBlank { "EOF" }})")
+                    }
+                    val isIncomplete = finishReason.isEmpty() || finishReason == "MAX_TOKENS"
+                    if (isIncomplete && fullEmitted.length >= 15) {
+                        MeeraDebugLog.log("CHAT_STREAM", "Incomplete stream ($m finishReason=${finishReason.ifBlank { "EOF" }}, chars=${fullEmitted.length}) -> auto-continuing")
+                        try {
+                            val contContents = JSONArray(contents.toString())
+                            contContents.put(JSONObject().put("role", "model").put("parts", JSONArray().put(JSONObject().put("text", fullEmitted.toString().trim()))))
+                            contContents.put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", "Continue and finish your previous reply cleanly from the exact point it stopped. Do not repeat earlier lines."))))
+                            val contBody = JSONObject()
+                                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+                                .put("contents", contContents)
+                                .put("generationConfig", JSONObject().put("maxOutputTokens", 2048))
+                            val contResp = http.newCall(request(m, "generateContent", contBody)).await().okOrThrow()
+                            val contText = contResp.use { textOf(JSONObject(it.body!!.string())).trim() }
+                            if (contText.isNotEmpty()) {
+                                onSentence(contText)
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (ce: Exception) {
+                            MeeraDebugLog.log("CHAT_STREAM", "Auto-continue skipped: ${ce.message}")
+                        }
                     }
                     return@withContext
                 } catch (e: CancellationException) {

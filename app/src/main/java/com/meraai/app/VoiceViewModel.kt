@@ -668,7 +668,15 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        break
+                        kotlinx.coroutines.delay(450L)
+                        if (myGen != chatTtsGen.get() || isLiveAudioActive()) break
+                        try {
+                            rest.tts(chunk, prefs.voice, ttsModel, prefs.persona, prefs.girlfriendMode)
+                        } catch (e2: kotlinx.coroutines.CancellationException) {
+                            throw e2
+                        } catch (_: Exception) {
+                            break
+                        }
                     }
                     if (myGen != chatTtsGen.get() || isLiveAudioActive()) break
                     tempPlayer.enqueue(pcm)

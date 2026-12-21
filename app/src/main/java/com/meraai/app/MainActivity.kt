@@ -21,11 +21,6 @@ class MainActivity : ComponentActivity() {
         MeeraCrashLog.install(this)
         Prefs(this).let { p -> p.outputVolumePercent; p.overlayEnabled }
         MeeraReelManager.initInActivity(this)
-        MeeraWake.onDirectWake = {
-            runOnUiThread {
-                if (!vm.isActive) onMic()
-            }
-        }
         handleWakeIntent(intent)
         handleShareIntent(intent)
         MeeraWake.ensureRunning(this)
@@ -82,10 +77,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        if (isFinishing) {
-            MeeraWake.onDirectWake = null
-            vm.stop()
-        }
+        if (isFinishing) vm.stop()
         super.onDestroy()
     }
 }
