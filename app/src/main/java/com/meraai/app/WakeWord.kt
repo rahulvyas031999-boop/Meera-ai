@@ -24,25 +24,30 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
+import com.k2fsa.sherpa.onnx.EndpointConfig
+import com.k2fsa.sherpa.onnx.EndpointRule
 import com.k2fsa.sherpa.onnx.FeatureConfig
-import com.k2fsa.sherpa.onnx.KeywordSpotter
-import com.k2fsa.sherpa.onnx.KeywordSpotterConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.nio.FloatBuffer
+import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Meera Always-On Multi-Phrase Wake Word Engine (Precision v4):
- *  - Primary : Sherpa-ONNX Neural KWS (Zipformer-GigaSpeech Standard) ->
- *              "Hey Meera", "Wake up Meera", "Hello Meera", "Okay Meera", "OK Meera", "Hi Meera".
- *  - Fixes   : 1.2s rolling peak RMS gate (fixes post-speech ~350ms decoder lag drop!),
- *              fast-release non-clipping AGC (crisp near-mouth & 2-3m far-field),
- *              240ms Pre-Roll Silence-Skip (~70% idle battery savings),
- *              Native Crash-Loop Circuit Breaker, Wake Chime & Android 14 Full-Screen Wake.
+ * Meera Always-On Transparent Streaming ASR Wake Engine (v5):
+ *  - Primary : Sherpa-ONNX `OnlineRecognizer` (Zipformer-EN-20M INT8, 6x larger than old 3.3M KWS)
+ *              + Fuzzy Indian-Accent Phonetic Matcher -> "Hey Meera", "Wake up Meera",
+ *              "Hello Meera", "Okay Meera", "OK Meera", "Hi Meera", "Suno Meera".
+ *  - 100% Transparent: logs `[WAKE_HEARD] '<text>'` so we ALWAYS see exactly what Meera heard!
+ *  - Battery & Stability: Clean Non-Clipping AGC, 240ms Pre-Roll Silence-Skip (~70% idle battery saving),
+ *              1.2s Rolling Peak RMS Gate, Wake Chime, Android 14 Full-Screen Wake,
+ *              Native Crash-Loop Circuit Breaker & `openWakeWord` fallback.
  */
 object MeeraWake {
     const val EXTRA_WAKE = "meera_wake"
@@ -63,6 +68,7 @@ object MeeraWake {
     val deepSleepFlow = MutableStateFlow(false)
     val liveRmsFlow = MutableStateFlow(0f)
     val lastDetectedPhraseFlow = MutableStateFlow("")
+    val lastHeardTextFlow = MutableStateFlow("")
     val engineNameFlow = MutableStateFlow("Initializing...")
 
     fun syncFromPrefs(ctx: Context): Boolean {
@@ -136,16 +142,129 @@ object MeeraWake {
 }
 
 /**
- * Primary Multi-Phrase Neural KWS Engine powered by Sherpa-ONNX (Zipformer-GigaSpeech Standard).
- * Assets: app/src/main/assets/sherpa_kws/{encoder.onnx,decoder.onnx,joiner.onnx,tokens.txt,keywords.txt}
+ * Fuzzy Phonetic Wake Matcher for Streaming English ASR transcripts:
+ * Catches Indian/Hinglish pronunciations of "Hey/Wake up/Hello/OK/Hi/Suno Meera"
+ * (including ASR spellings mira/mera/mirror/meer/neera/vera/mila) while strictly
+ * rejecting everyday TV sentences like "look in the mirror" or "mera naam...".
  */
-class SherpaKwsEngine(ctx: Context) {
-    private val spotter: KeywordSpotter
+object WakePhraseMatcher {
+    private val PREFIX_SINGLE = setOf(
+        "hey", "hay", "hi", "hello", "hallo", "hullo", "halo", "helo",
+        "ok", "okay", "oye", "oi", "suno", "sun", "yo", "aye"
+    )
+    private val NAME_EXACT = setOf(
+        "meera", "mira", "mera", "mirror", "meerah", "mirah", "meeraa", "miraa",
+        "meer", "mir", "miera", "myra", "myrah", "mehra", "meara", "maera",
+        "neera", "nira", "vera", "veera", "amira", "ameera", "mila", "meela",
+        "mida", "meeda", "mirra", "miror", "mirer", "meero", "miro", "merah", "mara"
+    )
+    private val JOINED_HITS = mapOf(
+        "heymeera" to "Hey Meera", "heymira" to "Hey Meera", "heymera" to "Hey Meera",
+        "hellomeera" to "Hello Meera", "hellomira" to "Hello Meera",
+        "wakeupmeera" to "Wake up Meera", "wakeupmira" to "Wake up Meera",
+        "okmeera" to "OK Meera", "okmira" to "OK Meera",
+        "okaymeera" to "Okay Meera", "okaymira" to "Okay Meera",
+        "himeera" to "Hi Meera", "himira" to "Hi Meera"
+    )
+    private val LEV_TARGETS = listOf("meera", "mira", "mera", "mirror")
+
+    private fun editDistAtMost1(a: String, b: String): Boolean {
+        if (a == b) return true
+        if (abs(a.length - b.length) > 1) return false
+        if (a.length == b.length) {
+            var diffs = 0
+            for (k in a.indices) {
+                if (a[k] != b[k] && ++diffs > 1) return false
+            }
+            return true
+        }
+        val shortS = if (a.length < b.length) a else b
+        val longS = if (a.length < b.length) b else a
+        var i = 0
+        var j = 0
+        var diffs = 0
+        while (i < shortS.length && j < longS.length) {
+            if (shortS[i] == longS[j]) {
+                i++; j++
+            } else {
+                if (++diffs > 1) return false
+                j++
+            }
+        }
+        return true
+    }
+
+    private fun isMeeraName(w: String): Boolean {
+        if (w in NAME_EXACT) return true
+        if (w.length in 4..7 && (w[0] == 'm' || w[0] == 'n' || w[0] == 'v')) {
+            for (t in LEV_TARGETS) {
+                if (editDistAtMost1(w, t)) return true
+            }
+        }
+        return false
+    }
+
+    fun match(rawText: String): String? {
+        val clean = rawText.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9']+"), " ").trim()
+        if (clean.isEmpty()) return null
+        val words = clean.split(' ').map { it.trim('\'') }.filter { it.isNotEmpty() }
+        if (words.isEmpty()) return null
+        val tail = if (words.size > 6) words.subList(words.size - 6, words.size) else words
+
+        for (w in tail) {
+            JOINED_HITS[w]?.let { return it }
+        }
+
+        for (i in tail.indices) {
+            val w = tail[i]
+            if (!isMeeraName(w)) continue
+            val prev1 = if (i >= 1) tail[i - 1] else ""
+            val prev2 = if (i >= 2) tail[i - 2] else ""
+
+            if (prev2 in setOf("wake", "woke", "make", "bake") && prev1 in setOf("up", "of", "a", "the", "me")) {
+                return "Wake up Meera"
+            }
+            if (prev2 in setOf("o", "oh") && prev1 in setOf("k", "kay")) {
+                return "OK Meera"
+            }
+            if (prev2 in setOf("hey", "hello", "hi", "ok", "okay") && prev1 in setOf("uh", "um", "a", "my", "dear")) {
+                return when (prev2) {
+                    "hello" -> "Hello Meera"
+                    "ok", "okay" -> "Okay Meera"
+                    "hi" -> "Hi Meera"
+                    else -> "Hey Meera"
+                }
+            }
+            if (prev1 in PREFIX_SINGLE) {
+                return when (prev1) {
+                    "hello", "hallo", "hullo", "halo", "helo" -> "Hello Meera"
+                    "ok", "okay" -> "Okay Meera"
+                    "hi" -> "Hi Meera"
+                    "suno", "sun" -> "Suno Meera"
+                    else -> "Hey Meera"
+                }
+            }
+            if (prev1 == "wakeup" || prev1 == "makeup" || prev1 == "wake" || prev1 == "woke") {
+                return "Wake up Meera"
+            }
+        }
+        return null
+    }
+}
+
+/**
+ * Primary Transparent Streaming ASR Wake Engine powered by Sherpa-ONNX OnlineRecognizer
+ * (Zipformer-EN-20M INT8, official Type 10 config: modelType = "zipformer").
+ * Assets: app/src/main/assets/sherpa_asr/{encoder.onnx,decoder.onnx,joiner.onnx,tokens.txt}
+ */
+class SherpaAsrWakeEngine(ctx: Context) {
+    private val recognizer: OnlineRecognizer
     private var stream: OnlineStream
+    private val tailPad = FloatArray(4800) { 0f } // 300ms silence pad for flush before sleep
 
     init {
-        val dir = "sherpa_kws"
-        val cfg = KeywordSpotterConfig(
+        val dir = "sherpa_asr"
+        val cfg = OnlineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
             modelConfig = OnlineModelConfig(
                 transducer = OnlineTransducerModelConfig(
@@ -155,47 +274,60 @@ class SherpaKwsEngine(ctx: Context) {
                 ),
                 tokens = "$dir/tokens.txt",
                 numThreads = 2,
-                modelType = "zipformer2",
+                modelType = "zipformer",
             ),
-            maxActivePaths = 6,
-            keywordsFile = "$dir/keywords.txt",
-            keywordsScore = 2.0f,
-            keywordsThreshold = 0.18f,
-            numTrailingBlanks = 1,
+            endpointConfig = EndpointConfig(
+                rule1 = EndpointRule(false, 2.0f, 0.0f),
+                rule2 = EndpointRule(true, 0.9f, 0.0f),
+                rule3 = EndpointRule(false, 0.0f, 12.0f),
+            ),
+            enableEndpoint = true,
+            decodingMethod = "greedy_search",
         )
-        spotter = KeywordSpotter(assetManager = ctx.assets, config = cfg)
-        stream = spotter.createStream()
+        recognizer = OnlineRecognizer(assetManager = ctx.assets, config = cfg)
+        stream = recognizer.createStream()
         val warmup = FloatArray(1280) { 0f }
         stream.acceptWaveform(warmup, 16000)
-        while (spotter.isReady(stream)) {
-            spotter.decode(stream)
+        while (recognizer.isReady(stream)) {
+            recognizer.decode(stream)
         }
-        spotter.reset(stream)
+        recognizer.reset(stream)
     }
 
     fun reset() {
         try {
-            spotter.reset(stream)
+            recognizer.reset(stream)
         } catch (_: Throwable) {}
     }
 
-    /** Feeds normalized float samples (-1..1 @16kHz); returns detected wake phrase (e.g. "Hey Meera", "Wake up Meera") or "" */
-    fun process(samples: FloatArray): String {
+    /** Feeds normalized float samples (-1..1 @16kHz); returns Pair(currentTranscript, isEndpoint) */
+    fun process(samples: FloatArray): Pair<String, Boolean> {
         stream.acceptWaveform(samples, 16000)
-        while (spotter.isReady(stream)) {
-            spotter.decode(stream)
+        while (recognizer.isReady(stream)) {
+            recognizer.decode(stream)
         }
-        val rawKw = spotter.getResult(stream).keyword.trim()
-        if (rawKw.isNotEmpty()) {
-            spotter.reset(stream)
-            return rawKw.replace("_", " ").trim()
+        val text = recognizer.getResult(stream).text.trim()
+        val endpoint = recognizer.isEndpoint(stream)
+        if (endpoint) {
+            recognizer.reset(stream)
         }
-        return ""
+        return text to endpoint
+    }
+
+    /** Flushes 300ms of silence to finalize any trailing word before entering Silence-Skip sleep */
+    fun flushAndReset(): String {
+        stream.acceptWaveform(tailPad, 16000)
+        while (recognizer.isReady(stream)) {
+            recognizer.decode(stream)
+        }
+        val text = recognizer.getResult(stream).text.trim()
+        recognizer.reset(stream)
+        return text
     }
 
     fun close() {
-        try { stream.javaClass.getMethod("release").invoke(stream) } catch (_: Throwable) {}
-        try { spotter.release() } catch (_: Throwable) {}
+        try { stream.release() } catch (_: Throwable) {}
+        try { recognizer.release() } catch (_: Throwable) {}
     }
 }
 
@@ -288,12 +420,12 @@ class MeeraWakeService : Service() {
         private const val WAKE_POP_NOTIF_ID = 109
         private const val RATE = 16000
         private const val GUARD_PREF = "meera_wake_guard"
-        private const val KEY_SHERPA_PENDING_VER = "sherpa_pending_ver"
-        private const val KEY_SHERPA_BLOCKED_VER = "sherpa_blocked_ver"
+        private const val KEY_SHERPA_PENDING_VER = "sherpa_asr_pending_ver"
+        private const val KEY_SHERPA_BLOCKED_VER = "sherpa_asr_blocked_ver"
     }
 
-    private var sherpaEngine: SherpaKwsEngine? = null
-    private var sherpaInitAttempted = false
+    private var asrEngine: SherpaAsrWakeEngine? = null
+    private var asrInitAttempted = false
     private var fallbackEngine: WakeEngine? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var thread: Thread? = null
@@ -477,10 +609,10 @@ class MeeraWakeService : Service() {
         return crossings.toFloat() / buf.size.toFloat()
     }
 
-    private fun ensureSherpaLoaded(): SherpaKwsEngine? {
-        if (sherpaEngine != null) return sherpaEngine
-        if (sherpaInitAttempted) return null
-        sherpaInitAttempted = true
+    private fun ensureAsrLoaded(): SherpaAsrWakeEngine? {
+        if (asrEngine != null) return asrEngine
+        if (asrInitAttempted) return null
+        asrInitAttempted = true
 
         val sp = applicationContext.getSharedPreferences(GUARD_PREF, Context.MODE_PRIVATE)
         val ver = appVersionCode()
@@ -496,19 +628,19 @@ class MeeraWakeService : Service() {
 
         sp.edit().putLong(KEY_SHERPA_PENDING_VER, ver).commit()
         return try {
-            val eng = SherpaKwsEngine(applicationContext)
-            sherpaEngine = eng
-            MeeraWake.engineNameFlow.value = "Sherpa-ONNX Multi-Phrase KWS"
-            MeeraDebugLog.log("WAKE", "Loaded Sherpa-ONNX Neural KWS (Hey/Wake up/Hello/OK Meera)")
+            val eng = SherpaAsrWakeEngine(applicationContext)
+            asrEngine = eng
+            MeeraWake.engineNameFlow.value = "Sherpa-ONNX Streaming ASR (20M)"
+            MeeraDebugLog.log("WAKE", "Loaded Sherpa-ONNX Streaming ASR 20M (Hey/Wake up/Hello/OK Meera)")
             eng
         } catch (t: Throwable) {
             sp.edit().putLong(KEY_SHERPA_PENDING_VER, -1L).commit()
-            MeeraDebugLog.log("WAKE", "Sherpa KWS unavailable (${t.javaClass.simpleName}: ${t.message}) -> openWakeWord fallback")
+            MeeraDebugLog.log("WAKE", "Sherpa ASR unavailable (${t.javaClass.simpleName}: ${t.message}) -> openWakeWord fallback")
             null
         }
     }
 
-    private fun markSherpaHealthy() {
+    private fun markAsrHealthy() {
         try {
             val sp = applicationContext.getSharedPreferences(GUARD_PREF, Context.MODE_PRIVATE)
             if (sp.getLong(KEY_SHERPA_PENDING_VER, -1L) != -1L) {
@@ -520,14 +652,14 @@ class MeeraWakeService : Service() {
     private fun loop() {
         var rec: AudioRecord? = null
         try {
-            val sherpa = ensureSherpaLoaded()
-            val fallback = if (sherpa == null) {
+            val asr = ensureAsrLoaded()
+            val fallback = if (asr == null) {
                 (fallbackEngine ?: WakeEngine(applicationContext).also { fallbackEngine = it }).also {
                     it.reset()
                     MeeraWake.engineNameFlow.value = "openWakeWord (Hey Meera)"
                 }
             } else {
-                sherpa.reset()
+                asr.reset()
                 null
             }
 
@@ -545,22 +677,22 @@ class MeeraWakeService : Service() {
             }
 
             rec.startRecording()
-            val modeName = if (sherpa != null) "SHERPA_KWS_v4" else "OPENWAKEWORD"
-            MeeraDebugLog.log("WAKE", "listening [$modeName] MIC+CleanAGC+RollingPeak+SilenceSkip")
+            val modeName = if (asr != null) "SHERPA_ASR_20M_v5" else "OPENWAKEWORD"
+            MeeraDebugLog.log("WAKE", "listening [$modeName] MIC+CleanAGC+FuzzyMatch+SilenceSkip")
 
             val rawBuf = ShortArray(WakeEngine.CHUNK)
             val agcShort = ShortArray(WakeEngine.CHUNK)
             val agcFloat = FloatArray(WakeEngine.CHUNK)
 
-            // 1.2-second rolling RMS window (15 x 80ms) so post-speech ~350ms decoder lag NEVER drops a real wake phrase!
             val rmsWin = FloatArray(15)
             var rmsPtr = 0
-            // 240ms Pre-Roll ring buffer (3 x 80ms) for zero-onset-loss Silence-Skip battery saving
             val preRoll = Array(3) { FloatArray(WakeEngine.CHUNK) }
             var preRollCount = 0
             var preRollIdx = 0
             var silentChunks = 0
-            var sherpaSleeping = false
+            var asrSleeping = false
+            var lastPartialText = ""
+            var lastLoggedHeard = ""
 
             val speechWin = BooleanArray(10)
             var speechPtr = 0
@@ -572,7 +704,7 @@ class MeeraWakeService : Service() {
             var peak = 0f
             var intervalPeakRms = 0f
             var frames = 0
-            var sherpaVerifiedFrames = 0
+            var asrVerifiedFrames = 0
 
             while (running) {
                 var got = 0
@@ -604,14 +736,13 @@ class MeeraWakeService : Service() {
                 if (frames < 6) continue
 
                 val now = System.currentTimeMillis()
-                if (sherpa != null) {
+                if (asr != null) {
                     if (frames % 150 == 0) {
-                        val stTag = if (sherpaSleeping) "idle" else "active"
-                        MeeraDebugLog.log("WAKE", "[SHERPA/$stTag] 12sPeakRms=${"%.4f".format(intervalPeakRms)} gain=${"%.1f".format(agcGain)}x")
+                        val stTag = if (asrSleeping) "idle" else "active"
+                        MeeraDebugLog.log("WAKE", "[ASR_20M/$stTag] 12sPeakRms=${"%.4f".format(intervalPeakRms)} gain=${"%.1f".format(agcGain)}x")
                         intervalPeakRms = 0f
                     }
 
-                    // Silence-Skip Battery Saver: if room is dead silent (<0.0014) for >1.6s (20 chunks), sleep NN until voice arrives
                     val isAudible = rawRms >= 0.0014f
                     if (isAudible) {
                         silentChunks = 0
@@ -619,10 +750,30 @@ class MeeraWakeService : Service() {
                         silentChunks++
                     }
 
-                    if (!isAudible && silentChunks > 20 && sherpaVerifiedFrames >= 10) {
-                        if (!sherpaSleeping) {
-                            sherpaSleeping = true
-                            sherpa.reset()
+                    // Silence-Skip Battery Saver: after 1.6s of silence, flush any pending word, check wake, then sleep NN
+                    if (!isAudible && silentChunks > 20 && asrVerifiedFrames >= 10) {
+                        if (!asrSleeping) {
+                            val flushed = asr.flushAndReset()
+                            val finalText = if (flushed.isNotBlank()) flushed else lastPartialText
+                            lastPartialText = ""
+                            if (finalText.isNotBlank()) {
+                                MeeraWake.lastHeardTextFlow.value = finalText
+                                if (finalText != lastLoggedHeard) {
+                                    lastLoggedHeard = finalText
+                                    MeeraDebugLog.log("WAKE_HEARD", "'$finalText' (peak1.2s=${"%.4f".format(recentPeakRms)})")
+                                }
+                                val matched = WakePhraseMatcher.match(finalText)
+                                if (matched != null && recentPeakRms >= 0.0020f && now - lastWake > MeeraWake.COOLDOWN_MS) {
+                                    lastWake = now
+                                    running = false
+                                    MeeraWake.lastDetectedPhraseFlow.value = matched
+                                    MeeraDebugLog.log("WAKE", "DETECTED [ASR_20M] phrase='$matched' from='$finalText' -> waking Meera!")
+                                    playWakeChime()
+                                    main.post { launchApp(matched) }
+                                    break
+                                }
+                            }
+                            asrSleeping = true
                         }
                         System.arraycopy(agcFloat, 0, preRoll[preRollIdx], 0, WakeEngine.CHUNK)
                         preRollIdx = (preRollIdx + 1) % preRoll.size
@@ -630,39 +781,52 @@ class MeeraWakeService : Service() {
                         continue
                     }
 
-                    var detectedPhrase = ""
-                    if (sherpaSleeping) {
-                        sherpaSleeping = false
+                    var curText = ""
+                    var isEnd = false
+                    if (asrSleeping) {
+                        asrSleeping = false
                         val startIdx = (preRollIdx - preRollCount + preRoll.size) % preRoll.size
                         for (k in 0 until preRollCount) {
                             val pr = preRoll[(startIdx + k) % preRoll.size]
-                            val hit = sherpa.process(pr)
-                            if (hit.isNotEmpty() && detectedPhrase.isEmpty()) detectedPhrase = hit
+                            val (tPr, endPr) = asr.process(pr)
+                            if (tPr.isNotBlank()) curText = tPr
+                            if (endPr) isEnd = true
                         }
                         preRollCount = 0
                     }
-                    if (detectedPhrase.isEmpty()) {
-                        detectedPhrase = sherpa.process(agcFloat)
-                    }
-                    if (sherpaVerifiedFrames < 10) {
-                        sherpaVerifiedFrames++
-                        if (sherpaVerifiedFrames == 10) markSherpaHealthy()
+                    val (tCur, endCur) = asr.process(agcFloat)
+                    if (tCur.isNotBlank()) curText = tCur
+                    if (endCur) isEnd = true
+
+                    if (asrVerifiedFrames < 10) {
+                        asrVerifiedFrames++
+                        if (asrVerifiedFrames == 10) markAsrHealthy()
                     }
 
-                    if (detectedPhrase.isNotEmpty()) {
-                        MeeraDebugLog.log(
-                            "WAKE",
-                            "[SHERPA_HIT] phrase='$detectedPhrase' peak1.2s=${"%.4f".format(recentPeakRms)} curRms=${"%.4f".format(rawRms)} gain=${"%.1f".format(agcGain)}x"
-                        )
-                        if (recentPeakRms >= 0.0020f && now - lastWake > MeeraWake.COOLDOWN_MS) {
+                    if (curText.isNotBlank()) {
+                        lastPartialText = curText
+                        MeeraWake.lastHeardTextFlow.value = curText
+                        val matched = WakePhraseMatcher.match(curText)
+                        if (matched != null && recentPeakRms >= 0.0020f && now - lastWake > MeeraWake.COOLDOWN_MS) {
                             lastWake = now
                             running = false
-                            MeeraWake.lastDetectedPhraseFlow.value = detectedPhrase
-                            MeeraDebugLog.log("WAKE", "DETECTED [SHERPA] phrase='$detectedPhrase' -> waking Meera!")
+                            asr.reset()
+                            lastPartialText = ""
+                            MeeraWake.lastDetectedPhraseFlow.value = matched
+                            MeeraDebugLog.log("WAKE_HEARD", "'$curText' -> MATCH '$matched'")
+                            MeeraDebugLog.log("WAKE", "DETECTED [ASR_20M] phrase='$matched' from='$curText' peak1.2s=${"%.4f".format(recentPeakRms)}")
                             playWakeChime()
-                            main.post { launchApp(detectedPhrase) }
+                            main.post { launchApp(matched) }
                             break
                         }
+                    }
+
+                    if (isEnd) {
+                        if (lastPartialText.isNotBlank() && lastPartialText != lastLoggedHeard) {
+                            lastLoggedHeard = lastPartialText
+                            MeeraDebugLog.log("WAKE_HEARD", "'$lastPartialText' (peak1.2s=${"%.4f".format(recentPeakRms)})")
+                        }
+                        lastPartialText = ""
                     }
                 } else if (fallback != null) {
                     val zcr = zeroCrossingRate(rawBuf)
@@ -774,8 +938,8 @@ class MeeraWakeService : Service() {
         if (MeeraWake.service === this) MeeraWake.service = null
         try { thread?.join(500) } catch (_: Exception) {}
         releasePartialWakeLock()
-        try { sherpaEngine?.close() } catch (_: Throwable) {}
-        sherpaEngine = null
+        try { asrEngine?.close() } catch (_: Throwable) {}
+        asrEngine = null
         try { fallbackEngine?.close() } catch (_: Throwable) {}
         fallbackEngine = null
         super.onDestroy()

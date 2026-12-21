@@ -10,11 +10,13 @@ import sys
 import tarfile
 
 AAR_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"
-KWS_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2"
+# Official Type 10 streaming English Zipformer-20M (INT8 encoder + FP32 decoder + INT8 joiner -> ~23 MB in APK)
+ASR_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17.tar.bz2"
 
 AAR_OUT = "app/libs/sherpa-onnx.aar"
-ASSETS_DIR = "app/src/main/assets/sherpa_kws"
-TMP_DIR = "/tmp/sherpa_kws_build"
+ASSETS_DIR = "app/src/main/assets/sherpa_asr"
+OLD_KWS_DIR = "app/src/main/assets/sherpa_kws"
+TMP_DIR = "/tmp/sherpa_asr_build"
 PY_DEPS_DIR = "/tmp/sherpa_ci_py_deps"
 
 
@@ -49,21 +51,25 @@ def install_ci_pkg(pkg_name: str) -> bool:
 
 def main():
     os.makedirs("app/libs", exist_ok=True)
+    shutil.rmtree(OLD_KWS_DIR, ignore_errors=True)
+    shutil.rmtree(ASSETS_DIR, ignore_errors=True)
     os.makedirs(ASSETS_DIR, exist_ok=True)
     os.makedirs(TMP_DIR, exist_ok=True)
 
+    # 1. Download official static-link Sherpa-ONNX AAR (v2.0.4)
     download(AAR_URL, AAR_OUT)
 
-    tar_path = os.path.join(TMP_DIR, "kws_std.tar.bz2")
-    download(KWS_URL, tar_path)
+    # 2. Download & extract streaming-zipformer-en-20M-2023-02-17
+    tar_path = os.path.join(TMP_DIR, "asr_en_20m.tar.bz2")
+    download(ASR_URL, tar_path)
     extract_dir = os.path.join(TMP_DIR, "extracted")
     shutil.rmtree(extract_dir, ignore_errors=True)
     os.makedirs(extract_dir, exist_ok=True)
     with tarfile.open(tar_path, "r:bz2") as tf:
         tf.extractall(extract_dir)
 
-    src_dirs = [d for d in glob.glob(os.path.join(extract_dir, "sherpa-onnx-kws-*")) if os.path.isdir(d)]
-    assert src_dirs, f"No extracted KWS dir in {extract_dir}"
+    src_dirs = [d for d in glob.glob(os.path.join(extract_dir, "sherpa-onnx-streaming-zipformer-*")) if os.path.isdir(d)]
+    assert src_dirs, f"No extracted streaming ASR dir in {extract_dir}"
     src = src_dirs[0]
 
     def pick_model(role: str, prefer_int8: bool) -> str:
@@ -77,137 +83,47 @@ def main():
         assert candidates, f"Missing {role}*.onnx in {src}"
         return candidates[0]
 
+    # Official Sherpa-ONNX Type 10 layout: INT8 encoder + FP32 decoder + INT8 joiner
+    total_kb = 0.0
     for role, use_int8 in (("encoder", True), ("decoder", False), ("joiner", True)):
         chosen = pick_model(role, prefer_int8=use_int8)
         out_fp = os.path.join(ASSETS_DIR, f"{role}.onnx")
         shutil.copy2(chosen, out_fp)
-        print(f"Packed {role}.onnx <- {os.path.basename(chosen)} ({os.path.getsize(out_fp)/1024:.1f} KB)")
+        kb = os.path.getsize(out_fp) / 1024.0
+        total_kb += kb
+        print(f"Packed {role}.onnx <- {os.path.basename(chosen)} ({kb:.1f} KB)")
 
     tokens_src = os.path.join(src, "tokens.txt")
-    assert os.path.isfile(tokens_src), "tokens.txt missing in KWS archive"
+    assert os.path.isfile(tokens_src), "tokens.txt missing in ASR archive"
     shutil.copy2(tokens_src, os.path.join(ASSETS_DIR, "tokens.txt"))
+    print(f"Packed tokens.txt | Total ASR assets: {total_kb/1024:.2f} MB")
 
-    vocab = set()
-    with open(tokens_src, encoding="utf-8") as f:
-        for ln in f:
-            parts = ln.strip().split()
-            if parts:
-                vocab.add(parts[0])
-    print(f"Loaded tokens.txt vocab: {len(vocab)} tokens")
-
-    sp = None
-    bpe_files = glob.glob(os.path.join(src, "*.model"))
-    if bpe_files:
-        if install_ci_pkg("sentencepiece"):
-            try:
-                import sentencepiece as spm
-                sp = spm.SentencePieceProcessor()
-                sp.load(bpe_files[0])
-                print(f"Using SentencePiece model: {os.path.basename(bpe_files[0])}")
-            except Exception as e:
-                print(f"SentencePiece load fallback ({e}); using greedy tokens.txt tokenizer")
-                sp = None
-
-    def greedy_word(word: str):
-        s = "\u2581" + word.upper()
-        out, i = [], 0
-        while i < len(s):
-            hit = None
-            for end in range(len(s), i, -1):
-                cand = s[i:end]
-                if cand in vocab:
-                    hit = cand
-                    i = end
-                    break
-            if hit is None:
-                return None
-            out.append(hit)
-        return out
-
-    def tokenize_phrase(phrase: str):
-        if sp is not None:
-            pcs = sp.encode(phrase.upper(), out_type=str)
-            if pcs and all(p in vocab for p in pcs):
-                return pcs
-        toks = []
-        for w in phrase.split():
-            wt = greedy_word(w)
-            if not wt:
-                return None
-            toks.extend(wt)
-        return toks
-
-    phrase_specs = [
-        ("HEY MEERA", 2.20, 0.18, "Hey_Meera"),
-        ("HEY MIRA", 2.20, 0.18, "Hey_Meera"),
-        ("HEY MERA", 2.10, 0.19, "Hey_Meera"),
-        ("HEY MIRROR", 2.10, 0.20, "Hey_Meera"),
-        ("HEY MEER", 1.95, 0.22, "Hey_Meera"),
-        ("WAKE UP MEERA", 2.25, 0.16, "Wake_up_Meera"),
-        ("WAKE UP MIRA", 2.25, 0.16, "Wake_up_Meera"),
-        ("WAKE UP MERA", 2.15, 0.18, "Wake_up_Meera"),
-        ("WAKE UP MIRROR", 2.15, 0.18, "Wake_up_Meera"),
-        ("HELLO MEERA", 2.20, 0.18, "Hello_Meera"),
-        ("HELLO MIRA", 2.20, 0.18, "Hello_Meera"),
-        ("HELLO MERA", 2.10, 0.19, "Hello_Meera"),
-        ("HELLO MIRROR", 2.10, 0.20, "Hello_Meera"),
-        ("OKAY MEERA", 2.10, 0.19, "Okay_Meera"),
-        ("OKAY MIRA", 2.10, 0.19, "Okay_Meera"),
-        ("OKAY MIRROR", 2.00, 0.21, "Okay_Meera"),
-        ("OK MEERA", 2.05, 0.20, "OK_Meera"),
-        ("OK MIRA", 2.05, 0.20, "OK_Meera"),
-        ("HI MEERA", 1.90, 0.23, "Hi_Meera"),
-        ("HI MIRA", 1.90, 0.23, "Hi_Meera"),
-    ]
-
-    kw_lines = []
-    seen = set()
-    for phrase, boost, thresh, alias in phrase_specs:
-        assert " " not in alias, f"Alias must not contain spaces: {alias}"
-        toks = tokenize_phrase(phrase)
-        if not toks or not all(t in vocab for t in toks):
-            print(f"SKIP invalid tokens for '{phrase}': {toks}")
-            continue
-        key = " ".join(toks)
-        if key in seen:
-            continue
-        seen.add(key)
-        kw_lines.append(f"{key} :{boost:.2f} #{thresh:.2f} @{alias}")
-
-    assert len(kw_lines) >= 8, f"Too few verified keywords: {len(kw_lines)}"
-    kw_out = os.path.join(ASSETS_DIR, "keywords.txt")
-    with open(kw_out, "w", encoding="utf-8") as f:
-        f.write("\n".join(kw_lines) + "\n")
-
-    print(f"Generated {len(kw_lines)} verified keywords in {kw_out}:")
-    for ln in kw_lines:
-        print("  ", ln)
-
-    print("Running REAL Sherpa-ONNX KeywordSpotter CI smoke test...")
+    # 3. REAL CI RUNTIME SMOKE TEST via OnlineRecognizer.from_transducer in fresh subprocess!
+    print("Running REAL Sherpa-ONNX OnlineRecognizer (20M Zipformer) CI smoke test...")
     if install_ci_pkg("sherpa-onnx"):
         smoke_lines = [
             "import sherpa_onnx",
-            "kws = sherpa_onnx.KeywordSpotter(",
+            "rec = sherpa_onnx.OnlineRecognizer.from_transducer(",
             f"    tokens={json.dumps(os.path.join(ASSETS_DIR, 'tokens.txt'))},",
             f"    encoder={json.dumps(os.path.join(ASSETS_DIR, 'encoder.onnx'))},",
             f"    decoder={json.dumps(os.path.join(ASSETS_DIR, 'decoder.onnx'))},",
             f"    joiner={json.dumps(os.path.join(ASSETS_DIR, 'joiner.onnx'))},",
             "    num_threads=2,",
-            f"    keywords_file={json.dumps(kw_out)},",
-            "    keywords_score=2.0,",
-            "    keywords_threshold=0.18,",
-            "    max_active_paths=6,",
-            "    num_trailing_blanks=1,",
+            "    sample_rate=16000,",
+            "    feature_dim=80,",
+            "    decoding_method='greedy_search',",
+            "    model_type='zipformer',",
+            "    enable_endpoint_detection=True,",
             "    provider='cpu',",
             ")",
-            "stream = kws.create_stream()",
+            "stream = rec.create_stream()",
             "chunk = [0.001] * 1280",
             "for _ in range(20):",
             "    stream.accept_waveform(16000, chunk)",
-            "    while kws.is_ready(stream):",
-            "        kws.decode_stream(stream)",
-            "_ = kws.get_result(stream)",
-            "print('CI_SMOKE_OK')",
+            "    while rec.is_ready(stream):",
+            "        rec.decode_stream(stream)",
+            "_ = rec.get_result(stream)",
+            "print('CI_ASR_SMOKE_OK')",
         ]
         smoke_code = "\n".join(smoke_lines)
         env = os.environ.copy()
@@ -217,8 +133,8 @@ def main():
             print(res.stdout.strip())
         if res.stderr:
             print(res.stderr.strip())
-        assert res.returncode == 0 and "CI_SMOKE_OK" in res.stdout, f"Sherpa-ONNX CI smoke test failed (exit={res.returncode})!"
-        print("✅ CI SMOKE TEST PASSED 100% — Model + keywords.txt + streaming decode verified on CPU!")
+        assert res.returncode == 0 and "CI_ASR_SMOKE_OK" in res.stdout, f"Sherpa ASR CI smoke test failed (exit={res.returncode})!"
+        print("✅ CI SMOKE TEST PASSED 100% — 20M Streaming Zipformer ASR verified on CPU!")
     else:
         print("⚠️ sherpa-onnx pip wheel unavailable on runner; skipping optional CPU smoke test.")
 
