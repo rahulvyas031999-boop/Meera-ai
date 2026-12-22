@@ -95,6 +95,23 @@ object MeeraInfoPanel {
     fun openPanel() { visibleFlow.value = true }
     fun closePanel() { visibleFlow.value = false }
 
+    fun getActiveResearchPromptBlock(): String {
+        val d = dataFlow.value ?: return ""
+        if (d.summary.isBlank() && d.cards.isEmpty()) return ""
+        val badge = d.modeBadge.ifBlank { "Live" }
+        return buildString {
+            append("\n[ACTIVE RESEARCH PANEL ON SCREEN — ").append(d.title).append(" (").append(badge).append(" · ").append(d.updatedAt).append(")]:\n")
+            if (d.summary.isNotBlank()) append("Summary: ").append(d.summary.take(360)).append("\n")
+            d.cards.take(5).forEachIndexed { idx, c ->
+                append(idx + 1).append(". ").append(c.headline)
+                if (c.price.isNotBlank()) append(" (").append(c.price).append(")")
+                if (c.detail.isNotBlank()) append(" — ").append(c.detail.take(150))
+                append("\n")
+            }
+            append("Rule: If Rahul asks follow-up details about any item/news/phone above, answer thoroughly from this data without re-searching.")
+        }
+    }
+
     fun showFromBrowserAgent(
         query: String,
         title: String,

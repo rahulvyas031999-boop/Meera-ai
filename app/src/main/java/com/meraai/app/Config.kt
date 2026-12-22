@@ -530,7 +530,7 @@ Tone: Natural everyday Hindi/Hinglish like a close friend/partner on a real call
         val tzLabel = "${tz.id} (${tz.getDisplayName(false, java.util.TimeZone.SHORT, java.util.Locale.US)})"
 
         val summaries = if (ctx != null) MeeraMemoryManager.getRecentSummaries(ctx, 3) else emptyList()
-        val vaultPart = if (ctx != null) MeeraFileVault.getVaultSummaryForPrompt(ctx) + MeeraDailyTasks.getTasksSummaryForPrompt(ctx) + MeeraTaskOrchestrator.getRecentReceiptsForPrompt() else ""
+        val vaultPart = if (ctx != null) MeeraFileVault.getVaultSummaryForPrompt(ctx) + MeeraDailyTasks.getTasksSummaryForPrompt(ctx) + MeeraTaskOrchestrator.getRecentReceiptsForPrompt() + MeeraInfoPanel.getActiveResearchPromptBlock() else ""
         val summaryPart = if (summaries.isNotEmpty()) "\n[RECENT SUMMARIES]:\n" + summaries.joinToString("\n") { "- $it" } else ""
         val memoryBlock = if (memories.isNotEmpty()) {
             "[SESSION CONTEXT & MEMORY]:\n" + memories.joinToString("\n") { "- $it" } + summaryPart + vaultPart

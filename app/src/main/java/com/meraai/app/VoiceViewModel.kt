@@ -1315,6 +1315,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         } else {
             dropAudio = true
             suppressModelReplyUntil = 0L
+            toolResponseGraceUntil = 0L
+            toolConfirmProtectUntil = 0L
+            postSpeechEchoGuardUntil = 0L
             liveTurnOpen = false
         }
         detector.forceSpeaking()
@@ -1601,8 +1604,10 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         dropAudio = true
                         suppressModelReplyUntil = nowDone + 5000L
                     }
-                    toolResponseGraceUntil = nowDone + 1800L
-                    toolConfirmProtectUntil = nowDone + 6500L
+                    val richBargeSet = setOf("live_web_search", "live_browse_web", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
+                    val hasRichInfoBarge = calls.any { it.second in richBargeSet }
+                    toolResponseGraceUntil = nowDone + if (hasRichInfoBarge) 900L else 1800L
+                    toolConfirmProtectUntil = nowDone + if (hasRichInfoBarge) 1200L else 6500L
                     live?.sendToolResponses(batchedResponses)
                 } finally {
                     if (calls.none { it.second == "create_or_edit_file" }) liveProgressNudgeJob?.cancel()
@@ -1685,8 +1690,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         dropAudio = true
                         suppressModelReplyUntil = nowDone + 5000L
                     }
-                    toolResponseGraceUntil = nowDone + 1800L
-                    toolConfirmProtectUntil = nowDone + 6500L
+                    val isRichBarge = name in setOf("live_web_search", "live_browse_web", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
+                    toolResponseGraceUntil = nowDone + if (isRichBarge) 900L else 1800L
+                    toolConfirmProtectUntil = nowDone + if (isRichBarge) 1200L else 6500L
                     live?.sendToolResponse(id, name, payload)
                 } finally {
                     activeToolsInFlight.decrementAndGet()
