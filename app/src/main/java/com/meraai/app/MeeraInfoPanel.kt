@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,7 +81,9 @@ data class InfoPanelData(
     val sources: List<InfoSourceLink> = emptyList(),
     val updatedAt: String = "",
     val grounded: Boolean = false,
-    val modeBadge: String = ""
+    val modeBadge: String = "",
+    val codeExample: String = "",
+    val nextStep: String = ""
 )
 
 object MeeraInfoPanel {
@@ -94,6 +98,67 @@ object MeeraInfoPanel {
 
     fun openPanel() { visibleFlow.value = true }
     fun closePanel() { visibleFlow.value = false }
+
+    fun showConceptBoard(
+        title: String,
+        summary: String,
+        keyPoints: List<String>,
+        codeExample: String = "",
+        nextStep: String = "",
+        topic: String = ""
+    ): ToolExecutionResult {
+        val cleanTitle = title.trim().ifBlank { topic.trim().ifBlank { "Concept Board" } }
+        val cleanSummary = summary.trim()
+        val cleanCode = codeExample.trim()
+        val cleanNext = nextStep.trim()
+        val cards = keyPoints.mapNotNull { rawPt ->
+            val pt = rawPt.trim()
+            if (pt.isBlank()) null
+            else if (pt.contains("||")) {
+                val h = pt.substringBefore("||").trim()
+                val d = pt.substringAfter("||").trim()
+                InfoCardItem(h.ifBlank { "Key Point" }, d.ifBlank { h })
+            } else if (pt.contains(":") && pt.substringBefore(":").length in 2..42) {
+                InfoCardItem(pt.substringBefore(":").trim(), pt.substringAfter(":").trim())
+            } else {
+                InfoCardItem("मुख्य बिंदु", pt)
+            }
+        }
+        val now = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date())
+        val badge = if (topic.isNotBlank()) "Concept Board • ${topic.trim().take(24)}" else "Concept Board • Meera Teacher"
+        val panel = InfoPanelData(
+            query = topic.ifBlank { cleanTitle },
+            title = cleanTitle,
+            summary = cleanSummary,
+            cards = if (cards.isNotEmpty()) cards else listOf(InfoCardItem(cleanTitle, cleanSummary.ifBlank { "यहाँ इस विषय के मुख्य बिंदु देखें।" })),
+            sources = emptyList(),
+            updatedAt = now,
+            grounded = true,
+            modeBadge = badge,
+            codeExample = cleanCode,
+            nextStep = cleanNext
+        )
+        dataFlow.value = panel
+        loadingFlow.value = false
+        visibleFlow.value = true
+
+        val chatNote = buildString {
+            append("🎓 [").append(cleanTitle).append("]\n").append(cleanSummary)
+            panel.cards.forEachIndexed { idx, c -> append("\n").append(idx + 1).append(". ").append(c.headline).append(": ").append(c.detail) }
+            if (cleanCode.isNotBlank()) append("\n\nCode:\n").append(cleanCode)
+            if (cleanNext.isNotBlank()) append("\n\n➡️ Next Topic: ").append(cleanNext)
+        }
+        MeeraAgentFactory.onDeliverToChat?.invoke(badge, chatNote)
+        val rawAi = buildString {
+            append("VERIFIED_SUCCESS: Visual Concept Board '$cleanTitle' is now open on Rahul's screen.\n")
+            if (cleanSummary.isNotBlank()) append("TEACHING SUMMARY TO EXPLAIN ALOUD: $cleanSummary\n")
+            panel.cards.forEachIndexed { idx, c -> append("${idx + 1}. ${c.headline}: ${c.detail}\n") }
+            if (cleanCode.isNotBlank()) append("CODE SHOWN ON SCREEN (do not read raw symbols aloud, explain its logic simply): $cleanCode\n")
+            if (cleanNext.isNotBlank()) append("SUGGESTED NEXT STEP: $cleanNext\n")
+            append("Explain warmly in 4-6 natural Hinglish sentences with a relatable Indian example and end with 1 friendly check-in question.")
+        }
+        return ToolExecutionResult(true, "show_concept_board", cleanSummary, rawAi)
+    }
 
     fun getActiveResearchPromptBlock(): String {
         val d = dataFlow.value ?: return ""
@@ -721,6 +786,70 @@ fun MeeraInfoPanelOverlay() {
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        if (currentData.codeExample.isNotBlank()) {
+                            Surface(
+                                color = if (p.isDark) Color(0xFF0F172A) else Color(0xFF1E293B),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, p.accentPrimary.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("💻 Code Example", color = Color(0xFF93C5FD), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        Surface(
+                                            color = Color(0xFF334155),
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.clickable {
+                                                val cb = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cb.setPrimaryClip(ClipData.newPlainText("MeeraCodeExample", currentData.codeExample))
+                                                Toast.makeText(ctx, "कोड कॉपी हो गया!", Toast.LENGTH_SHORT).show()
+                                            }
+                                        ) {
+                                            Row(
+                                                Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Code", tint = Color.White, modifier = Modifier.size(13.dp))
+                                                Text("Copy", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        currentData.codeExample,
+                                        color = Color(0xFFE2E8F0),
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                    )
+                                }
+                            }
+                        }
+
+                        if (currentData.nextStep.isNotBlank()) {
+                            Surface(
+                                color = p.accentSuccess.copy(alpha = 0.13f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, p.accentSuccess.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = p.accentSuccess, modifier = Modifier.size(16.dp))
+                                    Text("अगला स्टेप: ${currentData.nextStep}", color = p.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
