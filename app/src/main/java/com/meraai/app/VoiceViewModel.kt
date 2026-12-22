@@ -1577,9 +1577,11 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                             "PROACTIVE" -> "\n[LIVE_VISION_ATTACHED: A fresh live screenshot of the current visual screen was just sent to your visual stream. LOOK directly at the actual screen image (photos, albums, tabs, icons) before tapping or answering Rahul!]"
                             else -> ""
                         }
+                        val isRichInfoTool = name in setOf("live_web_search", "live_browse_web", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
                         val suffix = when {
                             isScreenActionTool -> if (baseData.contains("NEW SCREEN AFTER ACTION:")) "" else "\n[NO_REPEAT: Continue silently to the next step; never repeat anything you already said.]"
                             alreadySpoke && isSilentBookkeeping -> "\n[SILENT_ACK: You ALREADY spoke your reply before calling `$name`. Do NOT speak again or repeat your previous sentence—wait silently for Rahul.]"
+                            isRichInfoTool -> "\n[FULL_COMPANION_DELIVERY: Naturally speak the COMPLETE summary clearly in 3-5 warm Hinglish sentences without cutting off early. Remember ALL item/card details in the tool output so if Rahul asks follow-up details about any item, explain thoroughly from this data without re-searching.]"
                             else -> "\n[SPEAK_ONCE: Reply calmly in ONE short sentence only; never repeat anything you already said.]"
                         }
                         val payload = baseData + visionHint + suffix
@@ -1663,9 +1665,11 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         "PROACTIVE" -> "\n[LIVE_VISION_ATTACHED: A fresh live screenshot of the current visual screen was just sent to your visual stream. LOOK directly at the actual screen image (photos, albums, tabs, icons) before tapping or answering Rahul!]"
                         else -> ""
                     }
+                    val isRichInfoTool = name in setOf("live_web_search", "live_browse_web", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
                     val suffix = when {
                         isScreenActionTool -> if (baseData.contains("NEW SCREEN AFTER ACTION:")) "" else "\n[NO_REPEAT: Continue silently to the next step; never repeat anything you already said.]"
                         alreadySpoke && isSilentBookkeeping -> "\n[SILENT_ACK: You ALREADY spoke before calling `$name`. Do NOT repeat—wait silently for Rahul.]"
+                        isRichInfoTool -> "\n[FULL_COMPANION_DELIVERY: Naturally speak the COMPLETE summary clearly in 3-5 warm Hinglish sentences without cutting off early. Remember ALL item/card details in the tool output so if Rahul asks follow-up details about any item, explain thoroughly from this data without re-searching.]"
                         else -> "\n[SPEAK_ONCE: Confirm briefly in ONE short sentence only; do not repeat.]"
                     }
                     val payload = baseData + visionHint + suffix

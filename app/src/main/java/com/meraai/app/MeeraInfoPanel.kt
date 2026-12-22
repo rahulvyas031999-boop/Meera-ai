@@ -346,7 +346,7 @@ object MeeraInfoPanel {
             ToolExecutionResult(
                 true, "live_web_search",
                 spoken,
-                "VERIFIED_SUCCESS: Live research completed ($modeBadge, ${parsed.sources.size} real links) and Deep Research Results panel is now open on screen. Spoken summary: $spoken"
+                buildString { append("VERIFIED_SUCCESS: Live research completed ($modeBadge, ${parsed.sources.size} real links opened on screen).\nSUMMARY TO SPEAK: $spoken\nALL RESEARCH CARDS (use for follow-up detail questions):\n"); parsed.cards.forEachIndexed { idx, c -> append("${idx + 1}. ${c.headline}"); if (c.price.isNotBlank()) append(" (${c.price})"); append(" — ${c.detail}\n") } }
             )
         } catch (e: Exception) {
             loadingFlow.value = false

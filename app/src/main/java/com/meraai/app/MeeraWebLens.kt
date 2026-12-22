@@ -253,7 +253,7 @@ object MeeraWebLens {
             combinedLow.contains("meesho") -> "https://www.meesho.com/search?q=$enc"
             combinedLow.contains("daraz") -> "https://www.daraz.com.bd/catalog/?q=$enc"
             combinedLow.contains("wikipedia") || combinedLow.contains("wiki") -> "https://en.m.wikipedia.org/w/index.php?search=$enc"
-            combinedLow.contains("cricbuzz") -> "https://m.cricbuzz.com/"
+            combinedLow.contains("cricbuzz") || combinedLow.contains("cricket") || combinedLow.contains("score") -> "https://m.cricbuzz.com/"
             combinedLow.contains("imdb") -> "https://m.imdb.com/find/?q=$enc"
             cleanSite.contains(".") && !cleanSite.contains(" ") -> "https://$cleanSite"
             else -> "https://www.bing.com/search?q=$enc&cc=IN&setlang=en-IN"
@@ -339,60 +339,133 @@ object MeeraWebLens {
         val seenUrls = HashSet<String>()
         val enc = URLEncoder.encode(clean, "UTF-8")
         val low = clean.lowercase(Locale.ROOT)
-        val isNews = listOf("news", "headline", "खबर", "न्यूज़", "समाचार", "ताज़ा", "cricket", "score").any { low.contains(it) }
+        val isWeather = listOf("weather", "mausam", "temperature", "मौसम", "तापमान", "forecast").any { low.contains(it) }
+        val isCricket = listOf("cricket", "score", "t20", "odi", "ipl", "cricbuzz", "match", "wicket", "vs ").any { low.contains(it) }
 
-        fun cleanXml(s: String): String {
-            return s.removePrefix("<![CDATA[").removeSuffix("]]>")
-                .replace(Regex("<[^>]+>"), " ")
-                .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
-                .replace("&apos;", "'").replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">")
-                .replace(Regex("\\s+"), " ").trim()
-        }
+        fun cleanTxt(s: String): String = s.removePrefix("<![CDATA[").removeSuffix("]]>")
+            .replace(Regex("<[^>]+>"), " ").replace("&amp;", "&").replace("&quot;", "\"")
+            .replace("&#39;", "'").replace("&apos;", "'").replace("&nbsp;", " ")
+            .replace("&lt;", "<").replace("&gt;", ">").replace(Regex("\\s+"), " ").trim()
 
-        fun pullRss(rssUrl: String, fallbackSource: String) {
-            if (hits.size >= maxHits) return
+        // 1. Live Real-Time Weather via Open-Meteo (0 API key, exact C, min/max, wind & humidity)
+        if (isWeather) {
             try {
-                val req = Request.Builder().url(rssUrl).header("User-Agent", DESKTOP_UA).header("Accept-Language", "en-IN,en;q=0.9").get().build()
-                http.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return
-                    val xml = resp.body?.string().orEmpty()
-                    var p = 0
-                    while (hits.size < maxHits) {
-                        val iS = xml.indexOf("<item>", p)
-                        if (iS < 0) break
-                        val iE = xml.indexOf("</item>", iS)
-                        if (iE < 0) break
-                        val blk = xml.substring(iS, iE)
-                        fun tag(n: String): String {
-                            val a = blk.indexOf("<$n>")
-                            val b = if (a >= 0) blk.indexOf("</$n>", a + n.length + 2) else -1
-                            return if (a >= 0 && b > a) cleanXml(blk.substring(a + n.length + 2, b)) else ""
+                val city = clean.replace(Regex("(?i)(weather|mausam|temperature|today|tomorrow|forecast|live|report|current|in|of|का|की|आज|मौसम|तापमान)"), " ")
+                    .replace(Regex("\\s+"), " ").trim().ifBlank { "Jaipur" }
+                val geoUrl = "https://geocoding-api.open-meteo.com/v1/search?name=" + URLEncoder.encode(city, "UTF-8") + "&count=1&language=en&format=json"
+                http.newCall(Request.Builder().url(geoUrl).header("User-Agent", DESKTOP_UA).get().build()).execute().use { gr ->
+                    if (gr.isSuccessful) {
+                        val loc = JSONObject(gr.body!!.string()).optJSONArray("results")?.optJSONObject(0)
+                        if (loc != null) {
+                            val lat = loc.optDouble("latitude", 26.91)
+                            val lon = loc.optDouble("longitude", 75.78)
+                            val cName = loc.optString("name", city)
+                            val wxUrl = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=2"
+                            http.newCall(Request.Builder().url(wxUrl).header("User-Agent", DESKTOP_UA).get().build()).execute().use { wr ->
+                                if (wr.isSuccessful) {
+                                    val wj = JSONObject(wr.body!!.string())
+                                    val cur = wj.optJSONObject("current")
+                                    val dly = wj.optJSONObject("daily")
+                                    val temp = cur?.optDouble("temperature_2m", 0.0) ?: 0.0
+                                    val feels = cur?.optDouble("apparent_temperature", temp) ?: temp
+                                    val hum = cur?.optInt("relative_humidity_2m", 0) ?: 0
+                                    val wind = cur?.optDouble("wind_speed_10m", 0.0) ?: 0.0
+                                    val wCode = cur?.optInt("weather_code", 0) ?: 0
+                                    val tMax = dly?.optJSONArray("temperature_2m_max")?.optDouble(0, temp) ?: temp
+                                    val tMin = dly?.optJSONArray("temperature_2m_min")?.optDouble(0, temp) ?: temp
+                                    val cond = when (wCode) {
+                                        0 -> "Clear sky"; in 1..3 -> "Partly cloudy"; 45, 48 -> "Fog / Mist"
+                                        in 51..67 -> "Light rain / Drizzle"; in 80..82 -> "Rain showers"; in 95..99 -> "Thunderstorm"; else -> "Clear / Mild"
+                                    }
+                                    val link = "https://open-meteo.com/"
+                                    seenUrls.add(link)
+                                    hits.add(DirectWebHit("$cName Live Weather: ${temp.toInt()}°C ($cond)", link, "Current ${temp}°C (feels like ${feels}°C), Humidity $hum%, Wind ${wind} km/h. Today High ${tMax}°C / Low ${tMin}°C.", "open-meteo.com"))
+                                }
+                            }
                         }
-                        val title = tag("title")
-                        val url = tag("link").trim()
-                        val desc = tag("description").ifBlank { fallbackSource }
-                        if (title.isNotBlank() && url.startsWith("http") && url !in seenUrls) {
-                            seenUrls.add(url)
-                            hits.add(DirectWebHit(title, url, desc.take(190), extractDomain(url)))
-                        }
-                        p = iE + 7
                     }
                 }
-            } catch (e: Exception) {
-                MeeraDebugLog.log("DIRECT_SEARCH", "$fallbackSource err: ${e.javaClass.simpleName}")
-            }
+            } catch (e: Exception) { MeeraDebugLog.log("DIRECT_SEARCH", "Weather API err: ${e.javaClass.simpleName}") }
         }
 
-        val newsUrl = "https://news.google.com/rss/search?q=$enc&hl=en-IN&gl=IN&ceid=IN:en"
-        val bingUrl = "https://www.bing.com/search?q=$enc&format=rss&cc=IN&setlang=en-IN"
-        if (isNews) {
-            pullRss(newsUrl, "Google News")
-            pullRss(bingUrl, "Bing India")
-        } else {
-            pullRss(bingUrl, "Bing India")
-            pullRss(newsUrl, "Google News")
+        // 2. Live Cricket Scores directly from Cricbuzz Mobile (actual runs, wickets, overs & match status)
+        if (isCricket) {
+            try {
+                val cbUrl = "https://m.cricbuzz.com/"
+                http.newCall(Request.Builder().url(cbUrl).header("User-Agent", MOBILE_UA).header("Accept-Language", "en-IN,en;q=0.9").get().build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val html = resp.body?.string().orEmpty()
+                        val noScript = html.replace(Regex("(?is)<script.*?</script>|<style.*?</style>"), " ")
+                        val textLines = noScript.replace(Regex("<[^>]+>"), "\n").lines().map { cleanTxt(it) }.filter { it.length in 6..120 }
+                        val scoreLines = textLines.filter { l ->
+                            val lo = l.lowercase(Locale.ROOT)
+                            lo.contains("ind") || lo.contains("sl") || lo.contains("sri lanka") || lo.contains("won by") || lo.contains("need") || lo.contains("opt to") || Regex("\\d+/\\d+").containsMatchIn(l) || Regex("\\(\\d+\\.?\\d*\\)").containsMatchIn(l)
+                        }.distinct().take(12)
+                        if (scoreLines.isNotEmpty()) {
+                            seenUrls.add(cbUrl)
+                            hits.add(DirectWebHit("Cricbuzz Live Scorecard", cbUrl, scoreLines.joinToString(" | ").take(450), "m.cricbuzz.com"))
+                        }
+                    }
+                }
+            } catch (e: Exception) { MeeraDebugLog.log("DIRECT_SEARCH", "Cricbuzz live err: ${e.javaClass.simpleName}") }
         }
-        MeeraDebugLog.log("DIRECT_SEARCH", "Fetched ${hits.size} live web hits for '$clean'")
+
+        // 3. Google News India RSS (100% reliable live Indian news, statements & clickable links)
+        if (hits.size < maxHits) {
+            try {
+                val newsUrl = "https://news.google.com/rss/search?q=$enc&hl=en-IN&gl=IN&ceid=IN:en"
+                http.newCall(Request.Builder().url(newsUrl).header("User-Agent", DESKTOP_UA).get().build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val xml = resp.body?.string().orEmpty()
+                        var p = 0
+                        while (hits.size < maxHits) {
+                            val iS = xml.indexOf("<item>", p); if (iS < 0) break
+                            val iE = xml.indexOf("</item>", iS); if (iE < 0) break
+                            val blk = xml.substring(iS, iE)
+                            fun tag(n: String): String {
+                                val a = blk.indexOf("<$n>")
+                                val b = if (a >= 0) blk.indexOf("</$n>", a + n.length + 2) else -1
+                                return if (a >= 0 && b > a) cleanTxt(blk.substring(a + n.length + 2, b)) else ""
+                            }
+                            val title = tag("title")
+                            val url = tag("link").trim()
+                            val pub = tag("pubDate").take(22)
+                            val desc = tag("description").ifBlank { pub.ifBlank { "Google News India" } }
+                            if (title.isNotBlank() && url.startsWith("http") && url !in seenUrls) {
+                                seenUrls.add(url)
+                                hits.add(DirectWebHit(title, url, desc.take(220), "news.google.com"))
+                            }
+                            p = iE + 7
+                        }
+                    }
+                }
+            } catch (e: Exception) { MeeraDebugLog.log("DIRECT_SEARCH", "News RSS err: ${e.javaClass.simpleName}") }
+        }
+
+        // 4. Wikipedia API fallback for factual/encyclopedic topics (0 CAPTCHA, 0 Microsoft spam)
+        if (hits.size < 3 && !isWeather) {
+            try {
+                val wikiUrl = "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=$enc&srlimit=3&utf8=1&format=json"
+                http.newCall(Request.Builder().url(wikiUrl).header("User-Agent", DESKTOP_UA).get().build()).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val arr = JSONObject(resp.body!!.string()).optJSONObject("query")?.optJSONArray("search")
+                        if (arr != null) {
+                            for (k in 0 until arr.length()) {
+                                val itObj = arr.optJSONObject(k) ?: continue
+                                val wt = itObj.optString("title", "").trim()
+                                val ws = cleanTxt(itObj.optString("snippet", ""))
+                                val wu = "https://en.m.wikipedia.org/wiki/" + URLEncoder.encode(wt.replace(" ", "_"), "UTF-8")
+                                if (wt.isNotBlank() && wu !in seenUrls) {
+                                    seenUrls.add(wu)
+                                    hits.add(DirectWebHit(wt, wu, ws.take(220), "en.wikipedia.org"))
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) { MeeraDebugLog.log("DIRECT_SEARCH", "Wiki err: ${e.javaClass.simpleName}") }
+        }
+        MeeraDebugLog.log("DIRECT_SEARCH", "Fetched ${hits.size} real live hits for '$clean'")
         return hits
     }
 
@@ -531,8 +604,8 @@ object MeeraWebLens {
         "    el.setAttribute('data-meera-id', String(id));",
         "    els.push({id:id, tag:el.tagName.toLowerCase(), t:txt.slice(0,68), u:(el.href||'').slice(0,140), x:Math.round(((r.left+r.width/2)/vw)*1000)/1000, y:Math.round(((r.top+r.height/2)/vh)*1000)/1000});",
         "  }",
-        "  var lines = (document.body ? (document.body.innerText || '') : '').split(/\\n+/).map(function(s){return s.replace(/\\s+/g,' ').trim();}).filter(function(s){return s.length >= 3;}).slice(0, 65);",
-        "  return JSON.stringify({title:(document.title||'').slice(0,100), url:location.href, text:lines.join(' | ').slice(0,2600), els:els});",
+        "  var lines = (document.body ? (document.body.innerText || '') : '').split(/\\n+/).map(function(s){return s.replace(/\\s+/g,' ').trim();}).filter(function(s){return s.length >= 3;}).slice(0, 140);",
+        "  return JSON.stringify({title:(document.title||'').slice(0,100), url:location.href, text:lines.join(' | ').slice(0,5200), els:els});",
         "} catch(e) {",
         "  return JSON.stringify({title:'', url:location.href, text:'', els:[]});",
         "}",
@@ -602,7 +675,7 @@ object MeeraWebLens {
             "- Keep `verdict` warm, honest, and natural Hinglish for Meera to speak aloud."
         ).joinToString("\n")
 
-        val userMsg = "GOAL: $goal\nSTEP: $step/$maxSteps\nHISTORY: $historyNote\nLIVE PAGE:\n${domJson.take(3800)}"
+        val userMsg = "GOAL: $goal\nSTEP: $step/$maxSteps\nHISTORY: $historyNote\nLIVE PAGE:\n${domJson.take(6200)}"
         val body = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userMsg)))))
@@ -843,7 +916,7 @@ object MeeraWebLens {
                     return ToolExecutionResult(
                         true, "live_browse_web",
                         spoken,
-                        "VERIFIED_SUCCESS: Live Web Lens browsed $pageDom and opened Deep Research Results panel with ${cards.size} real items. Speak this verdict naturally: $spoken"
+                        buildString { append("VERIFIED_SUCCESS: Live Web Lens browsed $pageDom (${cards.size} real items opened on screen).\nSUMMARY TO SPEAK: $spoken\nALL EXTRACTED ITEMS (use for follow-up questions):\n"); cards.forEachIndexed { idx, c -> append("${idx + 1}. ${c.headline}"); if (c.price.isNotBlank()) append(" (${c.price})"); append(" — ${c.detail}\n") } }
                     )
                 }
 
