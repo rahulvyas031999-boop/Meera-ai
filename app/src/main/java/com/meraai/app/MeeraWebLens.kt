@@ -231,7 +231,7 @@ object MeeraWebLens {
         return when {
             combinedLow.contains("amazon") -> "[https://www.amazon.in/s?k=$enc](https://www.amazon.in/s?k=$enc)"
             combinedLow.contains("flipkart") -> "[https://www.flipkart.com/search?q=$enc](https://www.flipkart.com/search?q=$enc)"
-            combinedLow.contains("myntra") -> "[https://www.myntra.com/$](https://www.myntra.com/$){q.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-")}"
+            combinedLow.contains("myntra") -> "https://www.myntra.com/" + q.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-")
             combinedLow.contains("meesho") -> "[https://www.meesho.com/search?q=$enc](https://www.meesho.com/search?q=$enc)"
             combinedLow.contains("daraz") -> "[https://www.daraz.com.bd/catalog/?q=$enc](https://www.daraz.com.bd/catalog/?q=$enc)"
             combinedLow.contains("wikipedia") || combinedLow.contains("wiki") -> "[https://en.wikipedia.org/w/index.php?search=$enc](https://en.wikipedia.org/w/index.php?search=$enc)"
@@ -415,6 +415,7 @@ object MeeraWebLens {
 
     private fun typeElementJs(id: Int, text: String, submit: Boolean): String {
         val safeTxt = JSONObject.quote(text)
+        val submitJs = if (submit) "true" else "false"
         return listOf(
             "(function(){",
             "  var el = document.querySelector('[data-meera-id=\"$id\"]');",
@@ -424,7 +425,7 @@ object MeeraWebLens {
             "    el.value = $safeTxt;",
             "    el.dispatchEvent(new Event('input', {bubbles:true}));",
             "    el.dispatchEvent(new Event('change', {bubbles:true}));",
-            "    if (${if (submit) "true" else "false"}) {",
+            "    if ($submitJs) {",
             "      if (el.form) el.form.submit();",
             "      else el.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', code:'Enter', keyCode:13, bubbles:true}));",
             "    }",
