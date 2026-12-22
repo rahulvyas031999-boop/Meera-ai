@@ -70,6 +70,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.runtime.remember
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -174,7 +178,7 @@ object MeeraWebLens {
         pendingPageLatch?.countDown()
     }
 
-    fun openManual(url: String = "[https://www.google.com](https://www.google.com)", title: String = "Live Web Browser") {
+    fun openManual(url: String = "https://www.google.com", title: String = "Live Web Browser") {
         runGen++
         val target = normalizeUrl(url)
         pendingLoadUrl = target
@@ -229,7 +233,7 @@ object MeeraWebLens {
             t.startsWith("https://", ignoreCase = true) -> t
             t.startsWith("http://", ignoreCase = true) -> "https://" + t.substring(7)
             t.contains(".") && !t.contains(" ") -> "https://$t"
-            else -> "[https://www.google.com/search?q=](https://www.google.com/search?q=)" + URLEncoder.encode(t.ifBlank { "India news" }, "UTF-8")
+            else -> "https://www.google.com/search?q=" + URLEncoder.encode(t.ifBlank { "India news" }, "UTF-8")
         }
     }
 
@@ -243,16 +247,16 @@ object MeeraWebLens {
         }
         val combinedLow = "$cleanSite ${goal.lowercase(Locale.ROOT)}"
         return when {
-            combinedLow.contains("amazon") -> "[https://www.amazon.in/s?k=$enc](https://www.amazon.in/s?k=$enc)"
-            combinedLow.contains("flipkart") -> "[https://www.flipkart.com/search?q=$enc](https://www.flipkart.com/search?q=$enc)"
-            combinedLow.contains("myntra") -> "[https://www.myntra.com/](https://www.myntra.com/)" + q.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-")
-            combinedLow.contains("meesho") -> "[https://www.meesho.com/search?q=$enc](https://www.meesho.com/search?q=$enc)"
-            combinedLow.contains("daraz") -> "[https://www.daraz.com.bd/catalog/?q=$enc](https://www.daraz.com.bd/catalog/?q=$enc)"
-            combinedLow.contains("wikipedia") || combinedLow.contains("wiki") -> "[https://en.m.wikipedia.org/w/index.php?search=$enc](https://en.m.wikipedia.org/w/index.php?search=$enc)"
-            combinedLow.contains("cricbuzz") -> "[https://m.cricbuzz.com/](https://m.cricbuzz.com/)"
-            combinedLow.contains("imdb") -> "[https://m.imdb.com/find/?q=$enc](https://m.imdb.com/find/?q=$enc)"
+            combinedLow.contains("amazon") -> "https://www.amazon.in/s?k=$enc"
+            combinedLow.contains("flipkart") -> "https://www.flipkart.com/search?q=$enc"
+            combinedLow.contains("myntra") -> "https://www.myntra.com/" + q.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-")
+            combinedLow.contains("meesho") -> "https://www.meesho.com/search?q=$enc"
+            combinedLow.contains("daraz") -> "https://www.daraz.com.bd/catalog/?q=$enc"
+            combinedLow.contains("wikipedia") || combinedLow.contains("wiki") -> "https://en.m.wikipedia.org/w/index.php?search=$enc"
+            combinedLow.contains("cricbuzz") -> "https://m.cricbuzz.com/"
+            combinedLow.contains("imdb") -> "https://m.imdb.com/find/?q=$enc"
             cleanSite.contains(".") && !cleanSite.contains(" ") -> "https://$cleanSite"
-            else -> "[https://html.duckduckgo.com/html/?q=$enc&kl=in-en](https://html.duckduckgo.com/html/?q=$enc&kl=in-en)"
+            else -> "https://www.bing.com/search?q=$enc&cc=IN&setlang=en-IN"
         }
     }
 
@@ -267,7 +271,7 @@ object MeeraWebLens {
         return try {
             val enc = URLEncoder.encode(clean, "UTF-8")
             val req = Request.Builder()
-                .url("[https://www.youtube.com/results?search_query=$enc](https://www.youtube.com/results?search_query=$enc)")
+                .url("https://www.youtube.com/results?search_query=$enc")
                 .header("User-Agent", DESKTOP_UA)
                 .header("Accept-Language", "en-IN,en;q=0.9,hi;q=0.8")
                 .get()
@@ -333,123 +337,61 @@ object MeeraWebLens {
         if (clean.isBlank()) return emptyList()
         val hits = mutableListOf<DirectWebHit>()
         val seenUrls = HashSet<String>()
+        val enc = URLEncoder.encode(clean, "UTF-8")
         val low = clean.lowercase(Locale.ROOT)
         val isNews = listOf("news", "headline", "खबर", "न्यूज़", "समाचार", "ताज़ा", "cricket", "score").any { low.contains(it) }
 
-        fun cleanHtmlText(s: String): String {
-            return s.replace(Regex("<[^>]+>"), " ")
-                .replace("&amp;", "&")
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&apos;", "'")
-                .replace("&#x27;", "'")
-                .replace("&nbsp;", " ")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace(Regex("\\s+"), " ")
-                .trim()
+        fun cleanXml(s: String): String {
+            return s.removePrefix("<![CDATA[").removeSuffix("]]>")
+                .replace(Regex("<[^>]+>"), " ")
+                .replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
+                .replace("&apos;", "'").replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">")
+                .replace(Regex("\\s+"), " ").trim()
         }
 
+        fun pullRss(rssUrl: String, fallbackSource: String) {
+            if (hits.size >= maxHits) return
+            try {
+                val req = Request.Builder().url(rssUrl).header("User-Agent", DESKTOP_UA).header("Accept-Language", "en-IN,en;q=0.9").get().build()
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return
+                    val xml = resp.body?.string().orEmpty()
+                    var p = 0
+                    while (hits.size < maxHits) {
+                        val iS = xml.indexOf("<item>", p)
+                        if (iS < 0) break
+                        val iE = xml.indexOf("</item>", iS)
+                        if (iE < 0) break
+                        val blk = xml.substring(iS, iE)
+                        fun tag(n: String): String {
+                            val a = blk.indexOf("<$n>")
+                            val b = if (a >= 0) blk.indexOf("</$n>", a + n.length + 2) else -1
+                            return if (a >= 0 && b > a) cleanXml(blk.substring(a + n.length + 2, b)) else ""
+                        }
+                        val title = tag("title")
+                        val url = tag("link").trim()
+                        val desc = tag("description").ifBlank { fallbackSource }
+                        if (title.isNotBlank() && url.startsWith("http") && url !in seenUrls) {
+                            seenUrls.add(url)
+                            hits.add(DirectWebHit(title, url, desc.take(190), extractDomain(url)))
+                        }
+                        p = iE + 7
+                    }
+                }
+            } catch (e: Exception) {
+                MeeraDebugLog.log("DIRECT_SEARCH", "$fallbackSource err: ${e.javaClass.simpleName}")
+            }
+        }
+
+        val newsUrl = "https://news.google.com/rss/search?q=$enc&hl=en-IN&gl=IN&ceid=IN:en"
+        val bingUrl = "https://www.bing.com/search?q=$enc&format=rss&cc=IN&setlang=en-IN"
         if (isNews) {
-            try {
-                val enc = URLEncoder.encode(clean, "UTF-8")
-                val req = Request.Builder()
-                    .url("[https://news.google.com/rss/search?q=$enc&hl=en-IN&gl=IN&ceid=IN:en](https://news.google.com/rss/search?q=$enc&hl=en-IN&gl=IN&ceid=IN:en)")
-                    .header("User-Agent", DESKTOP_UA)
-                    .get()
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val xml = resp.body?.string().orEmpty()
-                        var p = 0
-                        while (hits.size < maxHits) {
-                            val iStart = xml.indexOf("<item>", p)
-                            if (iStart < 0) break
-                            val iEnd = xml.indexOf("</item>", iStart)
-                            if (iEnd < 0) break
-                            val blk = xml.substring(iStart, iEnd)
-                            val tS = blk.indexOf("<title>")
-                            val tE = blk.indexOf("</title>")
-                            val lS = blk.indexOf("<link>")
-                            val lE = blk.indexOf("</link>")
-                            val sS = blk.indexOf("<source")
-                            val sEndTag = if (sS >= 0) blk.indexOf(">", sS) else -1
-                            val sE = if (sEndTag >= 0) blk.indexOf("</source>", sEndTag) else -1
-                            val title = if (tS >= 0 && tE > tS) cleanHtmlText(blk.substring(tS + 7, tE).removePrefix("<![CDATA[").removeSuffix("]]>")) else ""
-                            val url = if (lS >= 0 && lE > lS) blk.substring(lS + 6, lE).trim() else ""
-                            val pub = if (sEndTag >= 0 && sE > sEndTag) cleanHtmlText(blk.substring(sEndTag + 1, sE)) else "Google News"
-                            if (title.isNotBlank() && url.startsWith("http") && url !in seenUrls) {
-                                seenUrls.add(url)
-                                hits.add(DirectWebHit(title, url, "Source: $pub", pub))
-                            }
-                            p = iEnd + 7
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                MeeraDebugLog.log("DIRECT_SEARCH", "News RSS err: ${e.javaClass.simpleName}")
-            }
+            pullRss(newsUrl, "Google News")
+            pullRss(bingUrl, "Bing India")
+        } else {
+            pullRss(bingUrl, "Bing India")
+            pullRss(newsUrl, "Google News")
         }
-
-        if (hits.size < maxHits) {
-            try {
-                val enc = URLEncoder.encode(clean, "UTF-8")
-                val req = Request.Builder()
-                    .url("[https://html.duckduckgo.com/html/?q=$enc&kl=in-en](https://html.duckduckgo.com/html/?q=$enc&kl=in-en)")
-                    .header("User-Agent", DESKTOP_UA)
-                    .header("Accept-Language", "en-IN,en;q=0.9")
-                    .get()
-                    .build()
-                http.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val html = resp.body?.string().orEmpty()
-                        var pos = 0
-                        while (hits.size < maxHits) {
-                            val idx = html.indexOf("result__a", pos)
-                            if (idx < 0) break
-                            val hIdx = html.indexOf("href=\"", idx)
-                            if (hIdx < 0 || hIdx - idx > 220) {
-                                pos = idx + 9
-                                continue
-                            }
-                            val hEnd = html.indexOf("\"", hIdx + 6)
-                            if (hEnd < 0) break
-                            val rawHref = html.substring(hIdx + 6, hEnd).replace("&amp;", "&")
-                            val resolvedUrl = when {
-                                rawHref.contains("uddg=") -> {
-                                    val encPart = rawHref.substringAfter("uddg=").substringBefore("&")
-                                    try { URLDecoder.decode(encPart, "UTF-8") } catch (_: Exception) { rawHref }
-                                }
-                                rawHref.startsWith("//") -> "https:$rawHref"
-                                else -> rawHref
-                            }
-                            val tStart = html.indexOf(">", hEnd)
-                            val tEnd = if (tStart > 0) html.indexOf("</a>", tStart) else -1
-                            val title = if (tStart > 0 && tEnd > tStart) cleanHtmlText(html.substring(tStart + 1, tEnd)) else ""
-                            var snippet = ""
-                            val sIdx = if (tEnd > 0) html.indexOf("result__snippet", tEnd) else -1
-                            if (sIdx in tEnd..(tEnd + 750)) {
-                                val ss = html.indexOf(">", sIdx)
-                                val seA = if (ss > 0) html.indexOf("</a>", ss) else -1
-                                val seD = if (ss > 0) html.indexOf("</div>", ss) else -1
-                                val se = listOf(seA, seD).filter { it > ss }.minOrNull() ?: -1
-                                if (ss > 0 && se > ss) {
-                                    snippet = cleanHtmlText(html.substring(ss + 1, se))
-                                }
-                            }
-                            if (resolvedUrl.startsWith("http") && !resolvedUrl.contains("[duckduckgo.com/y.js](https://duckduckgo.com/y.js)") && title.isNotBlank() && resolvedUrl !in seenUrls) {
-                                seenUrls.add(resolvedUrl)
-                                hits.add(DirectWebHit(title, resolvedUrl, snippet.ifBlank { title }, extractDomain(resolvedUrl)))
-                            }
-                            pos = if (tEnd > 0) tEnd + 4 else hEnd + 1
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                MeeraDebugLog.log("DIRECT_SEARCH", "DDG HTML err: ${e.javaClass.simpleName}")
-            }
-        }
-
         MeeraDebugLog.log("DIRECT_SEARCH", "Fetched ${hits.size} live web hits for '$clean'")
         return hits
     }
@@ -480,7 +422,7 @@ object MeeraWebLens {
             try {
                 ctx.startActivity(mapsIntent)
             } catch (_: Exception) {
-                val webUri = Uri.parse("[https://www.google.com/maps/dir/?api=1&destination=$enc](https://www.google.com/maps/dir/?api=1&destination=$enc)")
+                val webUri = Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$enc")
                 ctx.startActivity(Intent(Intent.ACTION_VIEW, webUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
             MeeraDebugLog.log("MAPS_NAV", "Started turn-by-turn navigation -> '$cleanDest' (mode=$modeCode)")
@@ -673,7 +615,7 @@ object MeeraWebLens {
         for (m in models) {
             try {
                 val req = Request.Builder()
-                    .url("[https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent](https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent)")
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$m:generateContent")
                     .header("x-goog-api-key", apiKey)
                     .post(body.toString().toRequestBody("application/json".toMediaType()))
                     .build()
@@ -804,11 +746,11 @@ object MeeraWebLens {
                 pageLow.contains("are you a human")
 
             if ((isCaptcha || pageText.length < 70) && step == 1) {
-                val ddgUrl = "https://html.duckduckgo.com/html/?q=" +
+                val ddgUrl = "https://www.bing.com/search?q=" +
                     URLEncoder.encode(listOf(site, query.ifBlank { cleanGoal }).filter { it.isNotBlank() }.joinToString(" "), "UTF-8") +
-                    "&kl=in-en"
-                if (!pageUrl.contains("duckduckgo.com")) {
-                    MeeraDebugLog.log("WEB_LENS", "Thin/CAPTCHA on $pageDom -> switching live WebView to DuckDuckGo India")
+                    "&cc=IN&setlang=en-IN"
+                if (!pageUrl.contains("bing.com")) {
+                    MeeraDebugLog.log("WEB_LENS", "Thin/CAPTCHA on $pageDom -> switching live WebView to Bing India")
                     stateFlow.value = stateFlow.value.copy(
                         actionText = "🔄 $pageDom स्लो/कैप्चा है — लाइव वेब इंडेक्स खोल रही हूँ...",
                         cursor = WebLensCursor(0.5f, 0.20f, "Switching to Live Web...", active = true)
@@ -992,6 +934,7 @@ object MeeraWebLens {
 
     @SuppressLint("SetJavaScriptEnabled")
     fun configureWebView(wv: WebView) {
+        wv.setBackgroundColor(android.graphics.Color.WHITE)
         try {
             val cm = CookieManager.getInstance()
             cm.setAcceptCookie(true)
@@ -1061,9 +1004,14 @@ fun MeeraWebLensOverlay() {
         onDispose { MeeraWebLens.detachWebView() }
     }
 
-    Dialog(
-        onDismissRequest = { MeeraWebLens.close() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
+    BackHandler { MeeraWebLens.close() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(50f)
+            .background(Color.Black.copy(alpha = 0.56f))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        contentAlignment = Alignment.Center
     ) {
         Surface(
             color = p.panel,
