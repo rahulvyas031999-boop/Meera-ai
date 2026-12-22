@@ -1567,7 +1567,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         )
                         val isSilentBookkeeping = name in setOf(
                             "save_pending_proposal", "clear_pending_proposal",
-                            "save_context_graph_relation", "set_mission_plan",
+                            "save_context_graph_relation", "save_learning_progress", "set_mission_plan",
                             "mark_step_done", "finish_mission", "open_meera_dashboard",
                             "create_or_edit_file", "dispatch_ui_task", "dispatch_background_task"
                         )
@@ -1580,7 +1580,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                             "PROACTIVE" -> "\n[LIVE_VISION_ATTACHED: A fresh live screenshot of the current visual screen was just sent to your visual stream. LOOK directly at the actual screen image (photos, albums, tabs, icons) before tapping or answering Rahul!]"
                             else -> ""
                         }
-                        val isRichInfoTool = name in setOf("live_web_search", "live_browse_web", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
+                        val isRichInfoTool = name in setOf("live_web_search", "live_browse_web", "show_concept_board", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
                         val suffix = when {
                             isScreenActionTool -> if (baseData.contains("NEW SCREEN AFTER ACTION:")) "" else "\n[NO_REPEAT: Continue silently to the next step; never repeat anything you already said.]"
                             alreadySpoke && isSilentBookkeeping -> "\n[SILENT_ACK: You ALREADY spoke your reply before calling `$name`. Do NOT speak again or repeat your previous sentence—wait silently for Rahul.]"
@@ -1604,7 +1604,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         dropAudio = true
                         suppressModelReplyUntil = nowDone + 5000L
                     }
-                    val richBargeSet = setOf("live_web_search", "live_browse_web", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
+                    val richBargeSet = setOf("live_web_search", "live_browse_web", "show_concept_board", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
                     val hasRichInfoBarge = calls.any { it.second in richBargeSet }
                     toolResponseGraceUntil = nowDone + if (hasRichInfoBarge) 900L else 1800L
                     toolConfirmProtectUntil = nowDone + if (hasRichInfoBarge) 1200L else 6500L
@@ -1657,7 +1657,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     )
                     val isSilentBookkeeping = name in setOf(
                         "save_pending_proposal", "clear_pending_proposal",
-                        "save_context_graph_relation", "set_mission_plan",
+                        "save_context_graph_relation", "save_learning_progress", "set_mission_plan",
                         "mark_step_done", "finish_mission", "open_meera_dashboard",
                         "create_or_edit_file", "dispatch_ui_task", "dispatch_background_task"
                     )
@@ -1670,7 +1670,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         "PROACTIVE" -> "\n[LIVE_VISION_ATTACHED: A fresh live screenshot of the current visual screen was just sent to your visual stream. LOOK directly at the actual screen image (photos, albums, tabs, icons) before tapping or answering Rahul!]"
                         else -> ""
                     }
-                    val isRichInfoTool = name in setOf("live_web_search", "live_browse_web", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
+                    val isRichInfoTool = name in setOf("live_web_search", "live_browse_web", "show_concept_board", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
                     val suffix = when {
                         isScreenActionTool -> if (baseData.contains("NEW SCREEN AFTER ACTION:")) "" else "\n[NO_REPEAT: Continue silently to the next step; never repeat anything you already said.]"
                         alreadySpoke && isSilentBookkeeping -> "\n[SILENT_ACK: You ALREADY spoke before calling `$name`. Do NOT repeat—wait silently for Rahul.]"
@@ -1690,7 +1690,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         dropAudio = true
                         suppressModelReplyUntil = nowDone + 5000L
                     }
-                    val isRichBarge = name in setOf("live_web_search", "live_browse_web", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
+                    val isRichBarge = name in setOf("live_web_search", "live_browse_web", "show_concept_board", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
                     toolResponseGraceUntil = nowDone + if (isRichBarge) 900L else 1800L
                     toolConfirmProtectUntil = nowDone + if (isRichBarge) 1200L else 6500L
                     live?.sendToolResponse(id, name, payload)

@@ -115,6 +115,106 @@ object MeeraProposalState {
     }
 }
 
+data class LearningTrack(
+    val topic: String,
+    val completed: String,
+    val nextStep: String,
+    val level: String = "Beginner",
+    val notes: String = "",
+    val updatedAt: String = ""
+)
+
+object MeeraLearningProgress {
+    private const val PREF_NAME = "meera_learning_progress_v1"
+    private const val KEY_JSON = "tracks_json"
+
+    fun getAll(ctx: Context): List<LearningTrack> {
+        val out = mutableListOf<LearningTrack>()
+        try {
+            val raw = ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).getString(KEY_JSON, "[]").orEmpty()
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val t = o.optString("topic", "").trim()
+                if (t.isNotBlank()) {
+                    out.add(
+                        LearningTrack(
+                            topic = t,
+                            completed = o.optString("completed", "").trim(),
+                            nextStep = o.optString("next_step", "").trim(),
+                            level = o.optString("level", "Beginner").trim().ifBlank { "Beginner" },
+                            notes = o.optString("notes", "").trim(),
+                            updatedAt = o.optString("updated_at", "").trim()
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    fun saveProgress(
+        ctx: Context,
+        topic: String,
+        completed: String,
+        nextStep: String,
+        level: String = "Beginner",
+        notes: String = ""
+    ): LearningTrack? {
+        val cleanTopic = topic.trim().take(60)
+        if (cleanTopic.isBlank()) return null
+        val list = getAll(ctx).toMutableList()
+        val nowLabel = SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date())
+        val existingIdx = list.indexOfFirst { it.topic.equals(cleanTopic, ignoreCase = true) }
+        val prev = if (existingIdx >= 0) list[existingIdx] else null
+        val mergedDone = completed.trim().ifBlank { prev?.completed.orEmpty() }.take(320)
+        val mergedNext = nextStep.trim().ifBlank { prev?.nextStep.orEmpty() }.take(180)
+        val mergedLevel = level.trim().ifBlank { prev?.level ?: "Beginner" }.take(30)
+        val mergedNotes = notes.trim().ifBlank { prev?.notes.orEmpty() }.take(240)
+        val updated = LearningTrack(cleanTopic, mergedDone, mergedNext, mergedLevel, mergedNotes, nowLabel)
+        if (existingIdx >= 0) list.removeAt(existingIdx)
+        list.add(0, updated)
+        val capped = list.take(12)
+        try {
+            val arr = JSONArray()
+            capped.forEach { tr ->
+                arr.put(
+                    JSONObject()
+                        .put("topic", tr.topic)
+                        .put("completed", tr.completed)
+                        .put("next_step", tr.nextStep)
+                        .put("level", tr.level)
+                        .put("notes", tr.notes)
+                        .put("updated_at", tr.updatedAt)
+                )
+            }
+            ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                .edit().putString(KEY_JSON, arr.toString()).apply()
+            MeeraDebugLog.log("LEARN", "Saved progress: ${updated.topic} | Done=${updated.completed.take(60)} | Next=${updated.nextStep.take(50)}")
+        } catch (_: Exception) {}
+        return updated
+    }
+
+    fun buildPromptBlock(ctx: Context): String {
+        val tracks = getAll(ctx)
+        if (tracks.isEmpty()) return ""
+        return buildString {
+            append("\n[PERMANENT LEARNING PROGRESS TRACKER]:\n")
+            tracks.take(6).forEach { tr ->
+                append("• ").append(tr.topic).append(" (").append(tr.level)
+                if (tr.updatedAt.isNotBlank()) append(" · ").append(tr.updatedAt)
+                append(")")
+                if (tr.completed.isNotBlank()) append(" | Completed: ").append(tr.completed)
+                if (tr.nextStep.isNotBlank()) append(" | Next: ").append(tr.nextStep)
+                if (tr.notes.isNotBlank()) append(" | Note: ").append(tr.notes)
+                append("\n")
+            }
+            append("Rule: Whenever Rahul says 'aage sikhao', 'coding continue karo', or asks about a tracked topic, warmly remind him what was completed and resume directly from 'Next'. After finishing any subtopic, call `save_learning_progress` to update his progress.")
+        }
+    }
+}
+
+
 private class MeeraMemoryDbHelper(ctx: Context) : SQLiteOpenHelper(ctx, "meera_memory_v1.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
