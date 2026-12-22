@@ -283,9 +283,9 @@ object MeeraWebLens {
                 val vrKey = "\"videoRenderer\""
                 val vidKey = "\"videoId\":\""
                 val titleKey = "\"title\":{\"runs\":[{\"text\":\""
-                while (true) {
+                while (pos < html.length) {
                     val idx = html.indexOf(vrKey, pos)
-                    if (idx < 0) return null
+                    if (idx < 0) break
                     val vIdx = html.indexOf(vidKey, idx)
                     if (vIdx < 0 || vIdx - idx > 600) {
                         pos = idx + vrKey.length
@@ -315,6 +315,7 @@ object MeeraWebLens {
                     }
                     pos = idx + vrKey.length
                 }
+                null
             }
         } catch (e: Exception) {
             MeeraDebugLog.log("YT_DIRECT", "Fallback to search page (${e.javaClass.simpleName})")
