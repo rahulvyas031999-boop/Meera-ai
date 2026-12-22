@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -79,6 +80,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.lang.ref.WeakReference
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
@@ -107,17 +109,25 @@ data class WebLensState(
     val cursor: WebLensCursor = WebLensCursor()
 )
 
+data class DirectWebHit(
+    val title: String,
+    val url: String,
+    val snippet: String,
+    val domain: String
+)
+
 /**
- * Meera Web Lens — Original Autonomous In-App Browser Agent + Direct YouTube Video-ID Resolver + Instant Maps Nav.
- * Zero extra APK bloat (uses native Android WebView + fast `gemini-flash-lite-latest` compact DOM agent).
+ * Meera Web Lens v2 — Reliable Autonomous Live WebView Agent + 429-Proof Direct Web Search
+ * + Zero-Regex YouTube Direct Video-ID Resolver + Instant Google Maps Navigation.
  */
 object MeeraWebLens {
     val stateFlow = MutableStateFlow(WebLensState())
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val http = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
         .readTimeout(16, TimeUnit.SECONDS)
+        .followRedirects(true)
         .build()
 
     @Volatile private var webViewRef: WeakReference<WebView>? = null
@@ -145,15 +155,20 @@ object MeeraWebLens {
     }
 
     fun onPageStarted(url: String) {
+        if (url.startsWith("about:")) return
         val dom = extractDomain(url)
-        stateFlow.value = stateFlow.value.copy(currentUrl = url, currentDomain = dom, pageProgress = 20)
+        stateFlow.value = stateFlow.value.copy(currentUrl = url, currentDomain = dom, pageProgress = 25)
     }
 
     fun onPageProgress(progress: Int) {
         stateFlow.value = stateFlow.value.copy(pageProgress = progress.coerceIn(0, 100))
+        if (progress >= 88 && !stateFlow.value.currentUrl.startsWith("about:") && stateFlow.value.currentUrl.startsWith("http")) {
+            pendingPageLatch?.countDown()
+        }
     }
 
     fun onPageLoaded(url: String) {
+        if (url.startsWith("about:")) return
         val dom = extractDomain(url)
         stateFlow.value = stateFlow.value.copy(currentUrl = url, currentDomain = dom, pageProgress = 100)
         pendingPageLatch?.countDown()
@@ -218,7 +233,6 @@ object MeeraWebLens {
         }
     }
 
-    /** Direct URL Teleport: jumps straight to target site live search URL in Step 1 (saves 3-4 slow LLM turns!) */
     fun buildStartUrl(site: String, query: String, goal: String): String {
         val cleanSite = site.trim().lowercase(Locale.ROOT)
         val q = query.trim().ifBlank { goal.trim() }
@@ -231,20 +245,21 @@ object MeeraWebLens {
         return when {
             combinedLow.contains("amazon") -> "[https://www.amazon.in/s?k=$enc](https://www.amazon.in/s?k=$enc)"
             combinedLow.contains("flipkart") -> "[https://www.flipkart.com/search?q=$enc](https://www.flipkart.com/search?q=$enc)"
-            combinedLow.contains("myntra") -> "https://www.myntra.com/" + q.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-")
+            combinedLow.contains("myntra") -> "[https://www.myntra.com/](https://www.myntra.com/)" + q.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "-")
             combinedLow.contains("meesho") -> "[https://www.meesho.com/search?q=$enc](https://www.meesho.com/search?q=$enc)"
             combinedLow.contains("daraz") -> "[https://www.daraz.com.bd/catalog/?q=$enc](https://www.daraz.com.bd/catalog/?q=$enc)"
-            combinedLow.contains("wikipedia") || combinedLow.contains("wiki") -> "[https://en.wikipedia.org/w/index.php?search=$enc](https://en.wikipedia.org/w/index.php?search=$enc)"
+            combinedLow.contains("wikipedia") || combinedLow.contains("wiki") -> "[https://en.m.wikipedia.org/w/index.php?search=$enc](https://en.m.wikipedia.org/w/index.php?search=$enc)"
             combinedLow.contains("cricbuzz") -> "[https://m.cricbuzz.com/](https://m.cricbuzz.com/)"
             combinedLow.contains("imdb") -> "[https://m.imdb.com/find/?q=$enc](https://m.imdb.com/find/?q=$enc)"
             cleanSite.contains(".") && !cleanSite.contains(" ") -> "https://$cleanSite"
-            else -> "[https://www.google.com/search?q=$enc](https://www.google.com/search?q=$enc)"
+            else -> "[https://html.duckduckgo.com/html/?q=$enc&kl=in-en](https://html.duckduckgo.com/html/?q=$enc&kl=in-en)"
         }
     }
 
     /**
-     * Direct YouTube Organic Video-ID Resolver (<0.8s):
-     * Parses YouTube live `videoRenderer` JSON (automatically skips `adSlotRenderer` / Sponsored Ads!).
+     * Zero-Regex YouTube Organic Video-ID Resolver (<0.9s):
+     * Uses pure `indexOf("\"videoRenderer\"")` so Android ICU never throws PatternSyntaxException,
+     * automatically skips `adSlotRenderer` / Sponsored Ads, and returns Pair(videoId, title).
      */
     fun fetchTopYoutubeVideoId(query: String): Pair<String, String>? {
         val clean = query.trim()
@@ -258,28 +273,184 @@ object MeeraWebLens {
                 .get()
                 .build()
             val fastClient = http.newBuilder()
-                .connectTimeout(3, TimeUnit.SECONDS)
-                .readTimeout(4, TimeUnit.SECONDS)
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
                 .build()
             fastClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val html = resp.body?.string() ?: return null
-                val rx = Regex("\"videoRenderer\"\\s*:\\s*\\{\\s*\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\".*?\"title\"\\s*:\\s*\\{\\s*\"runs\"\\s*:\\s*\\[\\s*\\{\\s*\"text\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])+)\"")
-                val m = rx.find(html) ?: return null
-                val vid = m.groupValues[1]
-                val rawTitle = m.groupValues[2]
-                val decodedTitle = try {
-                    JSONObject("{\"t\":\"$rawTitle\"}").optString("t", clean)
-                } catch (_: Exception) {
-                    rawTitle
+                var pos = 0
+                val vrKey = "\"videoRenderer\""
+                val vidKey = "\"videoId\":\""
+                val titleKey = "\"title\":{\"runs\":[{\"text\":\""
+                while (true) {
+                    val idx = html.indexOf(vrKey, pos)
+                    if (idx < 0) return null
+                    val vIdx = html.indexOf(vidKey, idx)
+                    if (vIdx < 0 || vIdx - idx > 600) {
+                        pos = idx + vrKey.length
+                        continue
+                    }
+                    val vStart = vIdx + vidKey.length
+                    if (vStart + 11 > html.length) return null
+                    val vid = html.substring(vStart, vStart + 11)
+                    val validId = vid.all { it.isLetterOrDigit() || it == '_' || it == '-' }
+                    if (validId) {
+                        var decodedTitle = clean
+                        val tIdx = html.indexOf(titleKey, vStart)
+                        if (tIdx in vStart..(vStart + 3500)) {
+                            val tStart = tIdx + titleKey.length
+                            val tEnd = html.indexOf("\"", tStart)
+                            if (tEnd > tStart && tEnd - tStart < 180) {
+                                val rawT = html.substring(tStart, tEnd)
+                                decodedTitle = try {
+                                    JSONObject("{\"t\":\"$rawT\"}").optString("t", rawT)
+                                } catch (_: Exception) {
+                                    rawT
+                                }
+                            }
+                        }
+                        MeeraDebugLog.log("YT_DIRECT", "Resolved top organic videoId=$vid title='$decodedTitle'")
+                        return vid to decodedTitle
+                    }
+                    pos = idx + vrKey.length
                 }
-                MeeraDebugLog.log("YT_DIRECT", "Resolved top organic videoId=$vid title='$decodedTitle'")
-                vid to decodedTitle
             }
         } catch (e: Exception) {
             MeeraDebugLog.log("YT_DIRECT", "Fallback to search page (${e.javaClass.simpleName})")
             null
         }
+    }
+
+    /**
+     * 429-Proof Direct Live Web Search (ZERO Gemini Search quota used!):
+     * Fetches real live Indian web results & clickable URLs from DuckDuckGo HTML (`kl=in-en`)
+     * + Google News RSS (`gl=IN`) for news queries, so MeeraInfoPanel ALWAYS has real live facts & links!
+     */
+    fun fetchLiveWebResultsDirect(query: String, maxHits: Int = 6): List<DirectWebHit> {
+        val clean = query.trim()
+        if (clean.isBlank()) return emptyList()
+        val hits = mutableListOf<DirectWebHit>()
+        val seenUrls = HashSet<String>()
+        val low = clean.lowercase(Locale.ROOT)
+        val isNews = listOf("news", "headline", "खबर", "न्यूज़", "समाचार", "ताज़ा", "cricket", "score").any { low.contains(it) }
+
+        fun cleanHtmlText(s: String): String {
+            return s.replace(Regex("<[^>]+>"), " ")
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace("&apos;", "'")
+                .replace("&#x27;", "'")
+                .replace("&nbsp;", " ")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+        }
+
+        if (isNews) {
+            try {
+                val enc = URLEncoder.encode(clean, "UTF-8")
+                val req = Request.Builder()
+                    .url("[https://news.google.com/rss/search?q=$enc&hl=en-IN&gl=IN&ceid=IN:en](https://news.google.com/rss/search?q=$enc&hl=en-IN&gl=IN&ceid=IN:en)")
+                    .header("User-Agent", DESKTOP_UA)
+                    .get()
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val xml = resp.body?.string().orEmpty()
+                        var p = 0
+                        while (hits.size < maxHits) {
+                            val iStart = xml.indexOf("<item>", p)
+                            if (iStart < 0) break
+                            val iEnd = xml.indexOf("</item>", iStart)
+                            if (iEnd < 0) break
+                            val blk = xml.substring(iStart, iEnd)
+                            val tS = blk.indexOf("<title>")
+                            val tE = blk.indexOf("</title>")
+                            val lS = blk.indexOf("<link>")
+                            val lE = blk.indexOf("</link>")
+                            val sS = blk.indexOf("<source")
+                            val sEndTag = if (sS >= 0) blk.indexOf(">", sS) else -1
+                            val sE = if (sEndTag >= 0) blk.indexOf("</source>", sEndTag) else -1
+                            val title = if (tS >= 0 && tE > tS) cleanHtmlText(blk.substring(tS + 7, tE).removePrefix("<![CDATA[").removeSuffix("]]>")) else ""
+                            val url = if (lS >= 0 && lE > lS) blk.substring(lS + 6, lE).trim() else ""
+                            val pub = if (sEndTag >= 0 && sE > sEndTag) cleanHtmlText(blk.substring(sEndTag + 1, sE)) else "Google News"
+                            if (title.isNotBlank() && url.startsWith("http") && url !in seenUrls) {
+                                seenUrls.add(url)
+                                hits.add(DirectWebHit(title, url, "Source: $pub", pub))
+                            }
+                            p = iEnd + 7
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                MeeraDebugLog.log("DIRECT_SEARCH", "News RSS err: ${e.javaClass.simpleName}")
+            }
+        }
+
+        if (hits.size < maxHits) {
+            try {
+                val enc = URLEncoder.encode(clean, "UTF-8")
+                val req = Request.Builder()
+                    .url("[https://html.duckduckgo.com/html/?q=$enc&kl=in-en](https://html.duckduckgo.com/html/?q=$enc&kl=in-en)")
+                    .header("User-Agent", DESKTOP_UA)
+                    .header("Accept-Language", "en-IN,en;q=0.9")
+                    .get()
+                    .build()
+                http.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val html = resp.body?.string().orEmpty()
+                        var pos = 0
+                        while (hits.size < maxHits) {
+                            val idx = html.indexOf("result__a", pos)
+                            if (idx < 0) break
+                            val hIdx = html.indexOf("href=\"", idx)
+                            if (hIdx < 0 || hIdx - idx > 220) {
+                                pos = idx + 9
+                                continue
+                            }
+                            val hEnd = html.indexOf("\"", hIdx + 6)
+                            if (hEnd < 0) break
+                            val rawHref = html.substring(hIdx + 6, hEnd).replace("&amp;", "&")
+                            val resolvedUrl = when {
+                                rawHref.contains("uddg=") -> {
+                                    val encPart = rawHref.substringAfter("uddg=").substringBefore("&")
+                                    try { URLDecoder.decode(encPart, "UTF-8") } catch (_: Exception) { rawHref }
+                                }
+                                rawHref.startsWith("//") -> "https:$rawHref"
+                                else -> rawHref
+                            }
+                            val tStart = html.indexOf(">", hEnd)
+                            val tEnd = if (tStart > 0) html.indexOf("</a>", tStart) else -1
+                            val title = if (tStart > 0 && tEnd > tStart) cleanHtmlText(html.substring(tStart + 1, tEnd)) else ""
+                            var snippet = ""
+                            val sIdx = if (tEnd > 0) html.indexOf("result__snippet", tEnd) else -1
+                            if (sIdx in tEnd..(tEnd + 750)) {
+                                val ss = html.indexOf(">", sIdx)
+                                val seA = if (ss > 0) html.indexOf("</a>", ss) else -1
+                                val seD = if (ss > 0) html.indexOf("</div>", ss) else -1
+                                val se = listOf(seA, seD).filter { it > ss }.minOrNull() ?: -1
+                                if (ss > 0 && se > ss) {
+                                    snippet = cleanHtmlText(html.substring(ss + 1, se))
+                                }
+                            }
+                            if (resolvedUrl.startsWith("http") && !resolvedUrl.contains("[duckduckgo.com/y.js](https://duckduckgo.com/y.js)") && title.isNotBlank() && resolvedUrl !in seenUrls) {
+                                seenUrls.add(resolvedUrl)
+                                hits.add(DirectWebHit(title, resolvedUrl, snippet.ifBlank { title }, extractDomain(resolvedUrl)))
+                            }
+                            pos = if (tEnd > 0) tEnd + 4 else hEnd + 1
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                MeeraDebugLog.log("DIRECT_SEARCH", "DDG HTML err: ${e.javaClass.simpleName}")
+            }
+        }
+
+        MeeraDebugLog.log("DIRECT_SEARCH", "Fetched ${hits.size} live web hits for '$clean'")
+        return hits
     }
 
     /** Instant Turn-by-Turn Google Maps Navigation (<0.3s, Zero-LLM Fast Path) */
@@ -336,7 +507,7 @@ object MeeraWebLens {
         try { ctx.startActivity(i) } catch (_: Throwable) {}
     }
 
-    private fun waitForWebView(timeoutMs: Long = 3500L): WebView? {
+    private fun waitForWebView(timeoutMs: Long = 4500L): WebView? {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < deadline) {
             webViewRef?.get()?.let { return it }
@@ -345,7 +516,7 @@ object MeeraWebLens {
         return webViewRef?.get()
     }
 
-    private fun loadUrlAndSettle(wv: WebView, url: String, maxWaitMs: Long = 6500L) {
+    private fun loadUrlAndSettle(wv: WebView, url: String, maxWaitMs: Long = 10_000L) {
         val latch = CountDownLatch(1)
         pendingPageLatch = latch
         mainHandler.post {
@@ -353,7 +524,28 @@ object MeeraWebLens {
         }
         try { latch.await(maxWaitMs, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
         pendingPageLatch = null
-        try { Thread.sleep(1100L) } catch (_: Exception) {}
+        try { Thread.sleep(1200L) } catch (_: Exception) {}
+    }
+
+    /** Polls WebView until it moves off `about:blank` and has real rendered text (handles slow 4G cleanly!) */
+    private fun waitForRealDom(wv: WebView, myGen: Long, maxWaitMs: Long = 9000L): JSONObject {
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        var bestObj = JSONObject()
+        while (System.currentTimeMillis() < deadline) {
+            if (myGen != runGen || !stateFlow.value.visible || stateFlow.value.manualControl) break
+            val raw = evalJsSync(wv, domExtractJs, 2500L)
+            val obj = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+            val u = obj.optString("url", "")
+            val t = obj.optString("text", "")
+            if (t.length > bestObj.optString("text", "").length || (!u.startsWith("about:") && u.startsWith("http"))) {
+                bestObj = obj
+            }
+            if (u.startsWith("http") && t.length >= 160) {
+                return obj
+            }
+            try { Thread.sleep(650L) } catch (_: Exception) { break }
+        }
+        return bestObj
     }
 
     private fun evalJsSync(wv: WebView, script: String, timeoutMs: Long = 3000L): String {
@@ -396,8 +588,8 @@ object MeeraWebLens {
         "    el.setAttribute('data-meera-id', String(id));",
         "    els.push({id:id, tag:el.tagName.toLowerCase(), t:txt.slice(0,68), u:(el.href||'').slice(0,140), x:Math.round(((r.left+r.width/2)/vw)*1000)/1000, y:Math.round(((r.top+r.height/2)/vh)*1000)/1000});",
         "  }",
-        "  var lines = (document.body ? (document.body.innerText || '') : '').split(/\\n+/).map(function(s){return s.replace(/\\s+/g,' ').trim();}).filter(function(s){return s.length >= 3;}).slice(0, 55);",
-        "  return JSON.stringify({title:(document.title||'').slice(0,100), url:location.href, text:lines.join(' | ').slice(0,2200), els:els});",
+        "  var lines = (document.body ? (document.body.innerText || '') : '').split(/\\n+/).map(function(s){return s.replace(/\\s+/g,' ').trim();}).filter(function(s){return s.length >= 3;}).slice(0, 65);",
+        "  return JSON.stringify({title:(document.title||'').slice(0,100), url:location.href, text:lines.join(' | ').slice(0,2600), els:els});",
         "} catch(e) {",
         "  return JSON.stringify({title:'', url:location.href, text:'', els:[]});",
         "}",
@@ -436,7 +628,7 @@ object MeeraWebLens {
     }
 
     private fun scrollJs(dir: String): String {
-        val sign = if (dir == "up") -0.65 else 0.65
+        val sign = if (dir == "up") -0.60 else 0.60
         return "(function(){ window.scrollBy({top: Math.round((window.innerHeight||640)*$sign), behavior:'smooth'}); return 'scrolled'; })();"
     }
 
@@ -449,33 +641,32 @@ object MeeraWebLens {
         historyNote: String
     ): JSONObject? {
         val sys = listOf(
-            "You are Meera Web Lens, a fast autonomous mobile browser agent for Indian users.",
-            "Look at the LIVE WEBPAGE DATA (title, url, visible text with prices/specs, and interactive elements `els` with `id`, `t`, `u`).",
+            "You are Meera Web Lens, an autonomous live mobile browser agent for Indian users.",
+            "Look at the LIVE WEBPAGE DATA (title, url, visible text with real ₹ prices/specs, and interactive elements `els` with `id`, `t`, `u`).",
             "Decide the single best next action as STRICT JSON ONLY:",
-            "1. If the visible page ALREADY has enough real facts/prices/products to answer the user's goal (or if step >= ${maxSteps - 1}), return IMMEDIATELY:",
-            "   {\"action\":\"done\",\"title\":\"Short crisp title (max 6 words)\",\"verdict\":\"2-3 crisp conversational Hinglish sentences summarizing real prices/findings + smart advice (e.g. replica warning or best value pick)\",\"items\":[{\"headline\":\"Product or News Title\",\"detail\":\"Key specs/rating/facts in 1 line\",\"price\":\"₹... or empty\",\"url\":\"matching url from els or current page url\"}],\"note\":\"Finishing research\"}",
-            "2. To scroll down and read more products/prices:",
-            "   {\"action\":\"scroll\",\"direction\":\"down\",\"note\":\"Scrolling for more prices...\"}",
-            "3. To click a useful link/product/button from `els`:",
-            "   {\"action\":\"click\",\"id\":5,\"note\":\"Opening product details...\"}",
+            "1. If Step == 1 and scrolling down once would reveal more real product listings/prices/details, choose `scroll` so the user can watch you scan the live page! Otherwise, as soon as you see enough real facts/prices/products (or step >= ${maxSteps - 1}), return:",
+            "   {\"action\":\"done\",\"title\":\"Short crisp title (max 6 words)\",\"verdict\":\"2-3 crisp conversational Hinglish sentences summarizing REAL prices/findings from the page + practical advice\",\"items\":[{\"headline\":\"Exact product or article title from page\",\"detail\":\"Key specs/rating/facts in 1 line\",\"price\":\"₹... or empty\",\"url\":\"matching real url from els or current page url\"}],\"note\":\"Finishing research\"}",
+            "2. To scroll down and scan more listings/prices:",
+            "   {\"action\":\"scroll\",\"direction\":\"down\",\"note\":\"Scrolling live listings...\"}",
+            "3. To click a useful product/link/button from `els`:",
+            "   {\"action\":\"click\",\"id\":5,\"note\":\"Opening top item...\"}",
             "4. To type into a search input from `els`:",
-            "   {\"action\":\"type\",\"id\":2,\"text\":\"search query\",\"submit\":true,\"note\":\"Searching on page...\"}",
+            "   {\"action\":\"type\",\"id\":2,\"text\":\"search query\",\"submit\":true,\"note\":\"Searching on site...\"}",
             "5. To jump directly to a better URL:",
-            "   {\"action\":\"open_url\",\"url\":\"https://...\",\"note\":\"Opening target website...\"}",
+            "   {\"action\":\"open_url\",\"url\":\"https://...\",\"note\":\"Opening website...\"}",
             "RULES:",
-            "- Be FAST: if search results & prices are already visible on Step 1 or Step 2, extract 3-5 real items and return \"done\" immediately!",
-            "- NEVER invent fake prices or fake URLs — only use data visible in the webpage text/els.",
-            "- Keep `verdict` warm, practical, and natural Hinglish for Meera to speak aloud."
+            "- ONLY extract real titles, real ₹ prices, and real URLs actually visible in LIVE PAGE.",
+            "- Keep `verdict` warm, honest, and natural Hinglish for Meera to speak aloud."
         ).joinToString("\n")
 
-        val userMsg = "GOAL: $goal\nSTEP: $step/$maxSteps\nHISTORY: $historyNote\nLIVE PAGE:\n${domJson.take(3600)}"
+        val userMsg = "GOAL: $goal\nSTEP: $step/$maxSteps\nHISTORY: $historyNote\nLIVE PAGE:\n${domJson.take(3800)}"
         val body = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", sys))))
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userMsg)))))
             .put("generationConfig", JSONObject()
                 .put("responseMimeType", "application/json")
                 .put("temperature", 0.1)
-                .put("maxOutputTokens", 700))
+                .put("maxOutputTokens", 750))
 
         val models = listOf("gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-helium")
         for (m in models) {
@@ -524,12 +715,17 @@ object MeeraWebLens {
             title = "Web Lens: ${cleanGoal.take(36)}",
             category = "Live Browser Agent",
             modelUsed = "gemini-flash-lite-latest",
-            initialStep = "$startDom खोल रही हूँ...",
+            initialStep = "$startDom लोड हो रहा है...",
             initialPercent = 15
         )
 
+        MeeraInfoPanel.closePanel()
         bringMeeraToFront(ctx)
+
+        val initialLatch = CountDownLatch(1)
+        pendingPageLatch = initialLatch
         pendingLoadUrl = startUrl
+
         stateFlow.value = WebLensState(
             visible = true,
             running = true,
@@ -537,25 +733,28 @@ object MeeraWebLens {
             goal = cleanGoal,
             currentUrl = startUrl,
             currentDomain = startDom,
-            pageProgress = 15,
+            pageProgress = 18,
             step = 1,
             maxSteps = 6,
-            actionText = "$startDom पर लाइव सर्च खोल रही हूँ...",
-            cursor = WebLensCursor(0.5f, 0.22f, "Opening $startDom...", active = true)
+            actionText = "🌐 $startDom लाइव खोल रही हूँ...",
+            cursor = WebLensCursor(0.5f, 0.20f, "Loading $startDom...", active = true)
         )
 
-        val wv = waitForWebView(3500L)
+        val wv = waitForWebView(4500L)
         if (wv == null) {
+            pendingPageLatch = null
             stateFlow.value = WebLensState(visible = false)
-            MeeraBackgroundMonitor.completeTask(bgId, true, "WebView बंद था — Live Search Panel से परिणाम दिखाए")
+            MeeraBackgroundMonitor.completeTask(bgId, true, "WebView तैयार नहीं था — Live Direct Search से परिणाम दिखाए")
             return MeeraInfoPanel.searchAndShow(ctx, "$site $query $cleanGoal".trim(), cleanGoal.take(32))
         }
 
         if (pendingLoadUrl.isNotBlank()) {
             pendingLoadUrl = ""
-            loadUrlAndSettle(wv, startUrl)
+            loadUrlAndSettle(wv, startUrl, 10_000L)
         } else {
-            try { Thread.sleep(2400L) } catch (_: Exception) {}
+            try { initialLatch.await(10_000L, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+            pendingPageLatch = null
+            try { Thread.sleep(1200L) } catch (_: Exception) {}
         }
 
         val historyNotes = mutableListOf("Opened $startUrl")
@@ -578,25 +777,51 @@ object MeeraWebLens {
 
             stateFlow.value = stateFlow.value.copy(
                 step = step,
-                actionText = "पेज पढ़ रही हूँ (Step $step/$maxSteps)...",
-                cursor = stateFlow.value.cursor.copy(active = true, clicking = false, label = "Reading page...")
+                actionText = "👀 लाइव पेज स्कैन कर रही हूँ (Step $step/$maxSteps)...",
+                cursor = stateFlow.value.cursor.copy(active = true, clicking = false, label = "Scanning $startDom...")
             )
 
-            val domStr = evalJsSync(wv, domExtractJs, 3200L)
-            val domObj = try { JSONObject(domStr) } catch (_: Exception) { JSONObject() }
-            val pageText = domObj.optString("text", "")
-            val pageUrl = domObj.optString("url", stateFlow.value.currentUrl).ifBlank { startUrl }
-            val pageLow = pageText.lowercase(Locale.ROOT)
+            val domObj = if (step == 1) waitForRealDom(wv, myGen, 9000L) else {
+                val raw = evalJsSync(wv, domExtractJs, 3000L)
+                try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+            }
+            if (myGen != runGen || !stateFlow.value.visible || stateFlow.value.manualControl) {
+                return ToolExecutionResult(true, "live_browse_web", "कंट्रोल आपके पास है।", "HANDOFF_OR_CLOSED")
+            }
 
-            val blocked = pageText.length < 70 ||
-                pageLow.contains("enter the characters you see") ||
+            val domStr = domObj.toString()
+            val pageText = domObj.optString("text", "")
+            val rawPageUrl = domObj.optString("url", "")
+            val pageUrl = if (rawPageUrl.startsWith("http")) rawPageUrl else stateFlow.value.currentUrl.ifBlank { startUrl }
+            val pageDom = extractDomain(pageUrl)
+            val pageLow = pageText.lowercase(Locale.ROOT)
+            MeeraDebugLog.log("WEB_LENS", "Step $step dom on $pageDom: textLen=${pageText.length}, els=${domObj.optJSONArray("els")?.length() ?: 0}")
+
+            val isCaptcha = pageLow.contains("enter the characters you see") ||
                 pageLow.contains("unusual traffic from your computer") ||
                 pageLow.contains("verify you are human") ||
                 pageLow.contains("are you a human")
-            if (blocked && step <= 2) {
-                MeeraDebugLog.log("WEB_LENS", "Page thin/CAPTCHA on ${extractDomain(pageUrl)} -> blending with Grounded Deep Research")
+
+            if ((isCaptcha || pageText.length < 70) && step == 1) {
+                val ddgUrl = "https://html.duckduckgo.com/html/?q=" +
+                    URLEncoder.encode(listOf(site, query.ifBlank { cleanGoal }).filter { it.isNotBlank() }.joinToString(" "), "UTF-8") +
+                    "&kl=in-en"
+                if (!pageUrl.contains("duckduckgo.com")) {
+                    MeeraDebugLog.log("WEB_LENS", "Thin/CAPTCHA on $pageDom -> switching live WebView to DuckDuckGo India")
+                    stateFlow.value = stateFlow.value.copy(
+                        actionText = "🔄 $pageDom स्लो/कैप्चा है — लाइव वेब इंडेक्स खोल रही हूँ...",
+                        cursor = WebLensCursor(0.5f, 0.20f, "Switching to Live Web...", active = true)
+                    )
+                    loadUrlAndSettle(wv, ddgUrl, 8500L)
+                    historyNotes.add("Switched to live web search")
+                    continue
+                }
+            }
+
+            if ((isCaptcha || pageText.length < 60) && step >= 2) {
+                MeeraDebugLog.log("WEB_LENS", "Still thin/CAPTCHA on $pageDom -> blending with Direct Live Research")
                 stateFlow.value = WebLensState(visible = false)
-                MeeraBackgroundMonitor.completeTask(bgId, true, "साइट ने कैप्चा दिखाया -> Live Google Research से सटीक डेटा निकाला")
+                MeeraBackgroundMonitor.completeTask(bgId, true, "Live Web Research से असली परिणाम निकाले")
                 return MeeraInfoPanel.searchAndShow(
                     ctx,
                     listOf(site, query.ifBlank { cleanGoal }).filter { it.isNotBlank() }.joinToString(" "),
@@ -617,9 +842,7 @@ object MeeraWebLens {
                 return ToolExecutionResult(true, "live_browse_web", "कंट्रोल आपके पास है।", "HANDOFF_OR_CLOSED")
             }
 
-            if (decision == null) {
-                break
-            }
+            if (decision == null) break
 
             val act = decision.optString("action", "done").lowercase(Locale.ROOT)
             val note = decision.optString("note", "").ifBlank { "Working..." }
@@ -631,8 +854,7 @@ object MeeraWebLens {
                     val itemsArr = decision.optJSONArray("items")
                     val cards = mutableListOf<InfoCardItem>()
                     val sourcesMap = LinkedHashMap<String, InfoSourceLink>()
-                    val curDom = extractDomain(pageUrl)
-                    sourcesMap[pageUrl] = InfoSourceLink(domObj.optString("title", curDom).ifBlank { curDom }, pageUrl)
+                    sourcesMap[pageUrl] = InfoSourceLink(domObj.optString("title", pageDom).ifBlank { pageDom }, pageUrl)
 
                     if (itemsArr != null) {
                         for (k in 0 until itemsArr.length()) {
@@ -654,10 +876,10 @@ object MeeraWebLens {
 
                     stateFlow.value = stateFlow.value.copy(
                         running = false,
-                        actionText = "✅ जानकारी मिल गई! रिज़ल्ट कार्ड खुल रहा है...",
-                        cursor = WebLensCursor(0.5f, 0.5f, "Done!", active = true)
+                        actionText = "✅ असली डेटा मिल गया! रिज़ल्ट कार्ड खुल रहा है...",
+                        cursor = WebLensCursor(0.5f, 0.45f, "Done!", active = true)
                     )
-                    try { Thread.sleep(450L) } catch (_: Exception) {}
+                    try { Thread.sleep(650L) } catch (_: Exception) {}
                     if (myGen == runGen && !stateFlow.value.manualControl) {
                         stateFlow.value = WebLensState(visible = false)
                     }
@@ -672,13 +894,13 @@ object MeeraWebLens {
                         summary = spoken,
                         cards = cards,
                         sources = sourcesMap.values.toList(),
-                        modeBadge = "Live Web Lens • $curDom"
+                        modeBadge = "Live Web Lens • $pageDom"
                     )
-                    MeeraBackgroundMonitor.completeTask(bgId, true, "100% पूरा (${cards.size} लाइव कार्ड)", spoken)
+                    MeeraBackgroundMonitor.completeTask(bgId, true, "100% पूरा (${cards.size} लाइव कार्ड • $pageDom)", spoken)
                     return ToolExecutionResult(
                         true, "live_browse_web",
                         spoken,
-                        "VERIFIED_SUCCESS: Live Web Lens browsed $curDom and opened Deep Research Results panel with ${cards.size} items. Speak this verdict naturally: $spoken"
+                        "VERIFIED_SUCCESS: Live Web Lens browsed $pageDom and opened Deep Research Results panel with ${cards.size} real items. Speak this verdict naturally: $spoken"
                     )
                 }
 
@@ -701,13 +923,13 @@ object MeeraWebLens {
                         actionText = "🖱️ $note",
                         cursor = WebLensCursor(cx, cy, note, active = true, clicking = true)
                     )
-                    try { Thread.sleep(360L) } catch (_: Exception) {}
+                    try { Thread.sleep(450L) } catch (_: Exception) {}
                     val latch = CountDownLatch(1)
                     pendingPageLatch = latch
                     evalJsSync(wv, clickElementJs(targetId), 2000L)
-                    try { latch.await(4200L, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+                    try { latch.await(5500L, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
                     pendingPageLatch = null
-                    try { Thread.sleep(800L) } catch (_: Exception) {}
+                    try { Thread.sleep(900L) } catch (_: Exception) {}
                     historyNotes.add("Clicked #$targetId ($note)")
                 }
 
@@ -719,15 +941,15 @@ object MeeraWebLens {
                         actionText = "⌨️ $note",
                         cursor = WebLensCursor(0.5f, 0.16f, "Typing: ${txt.take(22)}", active = true, clicking = true)
                     )
-                    try { Thread.sleep(320L) } catch (_: Exception) {}
+                    try { Thread.sleep(400L) } catch (_: Exception) {}
                     val latch = CountDownLatch(1)
                     pendingPageLatch = latch
                     evalJsSync(wv, typeElementJs(targetId, txt, sub), 2200L)
                     if (sub) {
-                        try { latch.await(4500L, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+                        try { latch.await(5500L, TimeUnit.MILLISECONDS) } catch (_: Exception) {}
                     }
                     pendingPageLatch = null
-                    try { Thread.sleep(800L) } catch (_: Exception) {}
+                    try { Thread.sleep(900L) } catch (_: Exception) {}
                     historyNotes.add("Typed '$txt'")
                 }
 
@@ -735,10 +957,10 @@ object MeeraWebLens {
                     val dir = decision.optString("direction", "down")
                     stateFlow.value = stateFlow.value.copy(
                         actionText = "📜 $note",
-                        cursor = WebLensCursor(0.5f, if (dir == "up") 0.30f else 0.72f, note, active = true)
+                        cursor = WebLensCursor(0.5f, if (dir == "up") 0.28f else 0.72f, note, active = true)
                     )
                     evalJsSync(wv, scrollJs(dir), 2000L)
-                    try { Thread.sleep(850L) } catch (_: Exception) {}
+                    try { Thread.sleep(1050L) } catch (_: Exception) {}
                     historyNotes.add("Scrolled $dir")
                 }
 
@@ -748,7 +970,7 @@ object MeeraWebLens {
                         actionText = "🌐 $note",
                         cursor = WebLensCursor(0.5f, 0.14f, extractDomain(nextUrl), active = true)
                     )
-                    loadUrlAndSettle(wv, nextUrl)
+                    loadUrlAndSettle(wv, nextUrl, 8500L)
                     historyNotes.add("Opened ${extractDomain(nextUrl)}")
                 }
 
@@ -759,7 +981,7 @@ object MeeraWebLens {
         if (myGen == runGen && !stateFlow.value.manualControl) {
             stateFlow.value = WebLensState(visible = false)
         }
-        MeeraBackgroundMonitor.completeTask(bgId, true, "Live Google Research से परिणाम तैयार")
+        MeeraBackgroundMonitor.completeTask(bgId, true, "Live Web Research से परिणाम तैयार")
         return MeeraInfoPanel.searchAndShow(
             ctx,
             listOf(site, query.ifBlank { cleanGoal }).filter { it.isNotBlank() }.joinToString(" "),
@@ -769,9 +991,15 @@ object MeeraWebLens {
 
     @SuppressLint("SetJavaScriptEnabled")
     fun configureWebView(wv: WebView) {
+        try {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(wv, true)
+        } catch (_: Throwable) {}
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            databaseEnabled = true
             loadWithOverviewMode = true
             useWideViewPort = true
             builtInZoomControls = true

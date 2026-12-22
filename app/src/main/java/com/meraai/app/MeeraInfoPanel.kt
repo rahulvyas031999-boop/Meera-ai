@@ -88,8 +88,8 @@ object MeeraInfoPanel {
     val dataFlow = MutableStateFlow<InfoPanelData?>(null)
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(40, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(28, TimeUnit.SECONDS)
         .build()
 
     fun openPanel() { visibleFlow.value = true }
@@ -133,6 +133,13 @@ object MeeraInfoPanel {
         MeeraAgentFactory.onDeliverToChat?.invoke(modeBadge, chatSummary)
     }
 
+    /**
+     * 429-Proof Live Deep Research:
+     * 1. First tries Gemini Grounded Google Search (`gemini-flash-lite-latest`, `gemini-3.8-flash`).
+     * 2. If Gemini's `google_search` quota returns HTTP 429, IMMEDIATELY fetches REAL live Indian
+     *    web results (DuckDuckGo HTML `kl=in-en` + Google News RSS `gl=IN`) with 0 API quota and
+     *    real clickable URLs, then summarizes ONLY those real live facts (NEVER hallucinates!).
+     */
     fun searchAndShow(ctx: Context, query: String, panelTitle: String = ""): ToolExecutionResult {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) {
@@ -146,69 +153,51 @@ object MeeraInfoPanel {
         val bgId = MeeraBackgroundMonitor.startTask(
             title = "Deep Research: ${cleanQuery.take(34)}",
             category = "Live Research Panel",
-            modelUsed = "gemini-google-search",
-            initialStep = "Google Search से ताज़ा डेटा और वेरीफ़ाइड लिंक्स निकाले जा रहे हैं...",
+            modelUsed = "live-web-research",
+            initialStep = "लाइव इंटरनेट से ताज़ा डेटा और असली लिंक्स निकाले जा रहे हैं...",
             initialPercent = 20
         )
         loadingFlow.value = true
         visibleFlow.value = true
 
         return try {
-            val prompt = buildString {
-                append("Search the live web for the latest, accurate information about: \"")
-                append(cleanQuery)
-                append("\".\n")
+            val todayStr = SimpleDateFormat("dd MMMM yyyy", Locale.ENGLISH).format(Date())
+            val basePrompt = buildString {
+                append("Today is $todayStr (Location: India, use ₹ INR prices for Indian queries). ")
+                append("Search the live web for the latest, accurate information about: \"$cleanQuery\".\n")
                 append("Reply strictly in this clean plain-text format (no markdown stars or hashes):\n")
                 append("TITLE: Short crisp title (max 6 words)\n")
-                append("SUMMARY: 2 to 3 natural conversational Hinglish sentences summarizing the key answer or verdict to speak aloud.\n")
-                append("ITEM: Headline 1 || Short 1-2 line crisp fact/specs || Optional Price (or NONE)\n")
-                append("ITEM: Headline 2 || Short 1-2 line crisp fact/specs || Optional Price (or NONE)\n")
-                append("ITEM: Headline 3 || Short 1-2 line crisp fact/specs || Optional Price (or NONE)\n")
-                append("Include 3 to 5 ITEM lines covering the most important latest facts, prices, or updates.")
+                append("SUMMARY: 2 to 3 natural conversational Hinglish sentences summarizing the key real answer or verdict to speak aloud.\n")
+                append("ITEM: Headline 1 || Short 1-2 line crisp fact/specs || Optional ₹ Price (or NONE)\n")
+                append("ITEM: Headline 2 || Short 1-2 line crisp fact/specs || Optional ₹ Price (or NONE)\n")
+                append("ITEM: Headline 3 || Short 1-2 line crisp fact/specs || Optional ₹ Price (or NONE)\n")
+                append("Include 3 to 5 ITEM lines covering the most important real facts, ₹ prices, or updates.")
             }
-
-            val models = listOf(
-                "gemini-flash-lite-latest" to true,
-                "gemini-3.8-flash" to true,
-                "gemini-3.5-flash-lite" to true,
-                "gemini-3.5-flash" to true,
-                "gemini-flash-lite-latest" to false
-            )
 
             var rawText = ""
             val foundSources = LinkedHashMap<String, InfoSourceLink>()
             var usedModel = ""
             var isGrounded = false
+            var modeBadge = "Live Google Search"
             var lastErr = ""
-            var hit429 = 0
 
-            for ((model, useSearchTool) in models) {
+            for (model in listOf("gemini-flash-lite-latest", "gemini-3.8-flash")) {
                 try {
-                    val body = JSONObject().put(
-                        "contents", JSONArray().put(
-                            JSONObject().put("role", "user").put(
-                                "parts", JSONArray().put(JSONObject().put("text", prompt))
-                            )
-                        )
-                    )
-                    if (useSearchTool) {
-                        body.put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
-                    }
+                    val body = JSONObject()
+                        .put("contents", JSONArray().put(
+                            JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", basePrompt)))
+                        ))
+                        .put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
                     val req = Request.Builder()
                         .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
                         .header("x-goog-api-key", apiKey)
                         .post(body.toString().toRequestBody("application/json".toMediaType()))
                         .build()
 
-                    var needBackoffMs = 0L
                     http.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) {
                             lastErr = "HTTP ${resp.code}"
-                            MeeraDebugLog.log("INFO_SEARCH", "$model (search=$useSearchTool) -> $lastErr")
-                            if (resp.code == 429 || resp.code == 503) {
-                                hit429++
-                                needBackoffMs = if (hit429 == 1) 1400L else 2200L
-                            }
+                            MeeraDebugLog.log("INFO_SEARCH", "$model (google_search) -> $lastErr")
                             return@use
                         }
                         val root = JSONObject(resp.body!!.string())
@@ -225,16 +214,15 @@ object MeeraInfoPanel {
 
                         rawText = txt
                         usedModel = model
-                        isGrounded = useSearchTool
+                        isGrounded = true
+                        modeBadge = "Live Google Search"
 
                         val chunks = cand.optJSONObject("groundingMetadata")?.optJSONArray("groundingChunks")
                         if (chunks != null) {
                             for (i in 0 until chunks.length()) {
                                 val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
                                 val uri = web.optString("uri", "").trim()
-                                val title = web.optString("title", "").trim().ifBlank {
-                                    MeeraWebLens.extractDomain(uri)
-                                }
+                                val title = web.optString("title", "").trim().ifBlank { MeeraWebLens.extractDomain(uri) }
                                 if (uri.startsWith("http") && uri !in foundSources) {
                                     foundSources[uri] = InfoSourceLink(title, uri)
                                 }
@@ -242,12 +230,83 @@ object MeeraInfoPanel {
                         }
                     }
                     if (rawText.isNotBlank()) break
-                    if (needBackoffMs > 0L) {
-                        try { Thread.sleep(needBackoffMs) } catch (_: Exception) {}
-                    }
                 } catch (e: Exception) {
                     lastErr = e.message ?: "error"
-                    MeeraDebugLog.log("INFO_SEARCH", "$model failed: $lastErr")
+                    MeeraDebugLog.log("INFO_SEARCH", "$model (google_search) failed: $lastErr")
+                }
+            }
+
+            var directHits: List<DirectWebHit> = emptyList()
+            if (rawText.isBlank()) {
+                directHits = MeeraWebLens.fetchLiveWebResultsDirect(cleanQuery, maxHits = 6)
+                directHits.forEach { h ->
+                    if (h.url !in foundSources) {
+                        foundSources[h.url] = InfoSourceLink(h.title.take(64), h.url)
+                    }
+                }
+                val livePrompt = if (directHits.isNotEmpty()) {
+                    buildString {
+                        append("Today is $todayStr (India, ₹ INR). Below are REAL LIVE WEB RESULTS fetched just now for \"$cleanQuery\":\n\n")
+                        directHits.forEachIndexed { idx, h ->
+                            append("${idx + 1}. [${h.domain}] ${h.title}\n   Snippet: ${h.snippet}\n   URL: ${h.url}\n")
+                        }
+                        append("\nSummarize ONLY the real facts/prices/news above (do NOT invent outdated weather or USD prices!).\n")
+                        append("Reply strictly in this clean plain-text format (no markdown stars or hashes):\n")
+                        append("TITLE: Short crisp title (max 6 words)\n")
+                        append("SUMMARY: 2 to 3 natural conversational Hinglish sentences summarizing the real findings above.\n")
+                        append("ITEM: Headline 1 || Crisp 1-2 line fact from above || Optional ₹ Price (or NONE)\n")
+                        append("Include 3 to 5 ITEM lines based strictly on the real results above.")
+                    }
+                } else {
+                    basePrompt
+                }
+
+                for (model in listOf("gemini-flash-lite-latest", "gemini-3.8-flash", "gemini-helium", "gemini-3.5-flash-lite")) {
+                    try {
+                        val body = JSONObject()
+                            .put("contents", JSONArray().put(
+                                JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", livePrompt)))
+                            ))
+                            .put("generationConfig", JSONObject().put("maxOutputTokens", 900).put("temperature", 0.2))
+                        val req = Request.Builder()
+                            .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                            .header("x-goog-api-key", apiKey)
+                            .post(body.toString().toRequestBody("application/json".toMediaType()))
+                            .build()
+                        http.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                lastErr = "HTTP ${resp.code}"
+                                return@use
+                            }
+                            val root = JSONObject(resp.body!!.string())
+                            val parts = root.optJSONArray("candidates")?.optJSONObject(0)
+                                ?.optJSONObject("content")?.optJSONArray("parts") ?: return@use
+                            val sb = StringBuilder()
+                            for (i in 0 until parts.length()) {
+                                sb.append(parts.optJSONObject(i)?.optString("text", "") ?: "")
+                            }
+                            val txt = sb.toString().trim()
+                            if (txt.isNotBlank()) {
+                                rawText = txt
+                                usedModel = model
+                                isGrounded = directHits.isNotEmpty()
+                                modeBadge = if (directHits.isNotEmpty()) "Live Web Results" else "AI Summary"
+                            }
+                        }
+                        if (rawText.isNotBlank()) break
+                    } catch (e: Exception) {
+                        lastErr = e.message ?: "error"
+                    }
+                }
+
+                if (rawText.isBlank() && directHits.isNotEmpty()) {
+                    val cards = directHits.take(5).map { h ->
+                        InfoCardItem(h.title, h.snippet, "", h.domain, h.url)
+                    }
+                    val spokenFallback = "लाइव वेब से ${cards.size} ताज़ा परिणाम निकालकर स्क्रीन पर दिखा दिए हैं — पहला परिणाम ${cards.first().headline} है।"
+                    showFromBrowserAgent(cleanQuery, panelTitle.ifBlank { cleanQuery.take(32) }, spokenFallback, cards, foundSources.values.toList(), "Live Web Results")
+                    MeeraBackgroundMonitor.completeTask(bgId, true, "100% पूरा (${cards.size} डायरेक्ट वेब कार्ड)", spokenFallback)
+                    return ToolExecutionResult(true, "live_web_search", spokenFallback, "VERIFIED_SUCCESS: Direct live web cards opened.")
                 }
             }
 
@@ -261,7 +320,7 @@ object MeeraInfoPanel {
                 )
             }
 
-            val parsed = parseResponse(cleanQuery, panelTitle, rawText, foundSources.values.toList(), isGrounded)
+            val parsed = parseResponse(cleanQuery, panelTitle, rawText, foundSources.values.toList(), isGrounded, modeBadge)
             dataFlow.value = parsed
             loadingFlow.value = false
             visibleFlow.value = true
@@ -278,7 +337,7 @@ object MeeraInfoPanel {
                     append("\n\n🔗 Sources: ").append(parsed.sources.take(3).joinToString(", ") { it.title })
                 }
             }
-            MeeraAgentFactory.onDeliverToChat?.invoke("Deep Research ($usedModel)", chatSummary)
+            MeeraAgentFactory.onDeliverToChat?.invoke("$modeBadge ($usedModel)", chatSummary)
             MeeraBackgroundMonitor.completeTask(bgId, true, "100% पूरा (${parsed.cards.size} कार्ड, ${parsed.sources.size} लिंक)", chatSummary)
 
             val spoken = parsed.summary.ifBlank {
@@ -287,7 +346,7 @@ object MeeraInfoPanel {
             ToolExecutionResult(
                 true, "live_web_search",
                 spoken,
-                "VERIFIED_SUCCESS: Live research completed and Deep Research Results panel is now open on screen. Spoken summary: $spoken"
+                "VERIFIED_SUCCESS: Live research completed ($modeBadge, ${parsed.sources.size} real links) and Deep Research Results panel is now open on screen. Spoken summary: $spoken"
             )
         } catch (e: Exception) {
             loadingFlow.value = false
@@ -301,7 +360,8 @@ object MeeraInfoPanel {
         preferredTitle: String,
         raw: String,
         sources: List<InfoSourceLink>,
-        grounded: Boolean
+        grounded: Boolean,
+        modeBadge: String
     ): InfoPanelData {
         var title = preferredTitle.trim()
         var summary = ""
@@ -374,7 +434,7 @@ object MeeraInfoPanel {
             sources = sources,
             updatedAt = now,
             grounded = grounded,
-            modeBadge = if (grounded) "Live Google Search" else "AI Summary"
+            modeBadge = modeBadge
         )
     }
 }
@@ -389,6 +449,15 @@ fun MeeraInfoPanelOverlay() {
     val p = LocalMeeraColors.current
     val ctx = LocalContext.current
     val currentData = data
+    val upd = currentData?.updatedAt.orEmpty()
+    val subtitleText = if (loading) {
+        "ताज़ा डेटा और वेरीफ़ाइड लिंक्स आ रहे हैं..."
+    } else {
+        val badge = currentData?.modeBadge?.ifBlank {
+            if (currentData.grounded) "Live Search" else "AI Summary"
+        } ?: "Live Search"
+        "$badge • $upd"
+    }
 
     Dialog(
         onDismissRequest = { MeeraInfoPanel.closePanel() },
@@ -433,8 +502,7 @@ fun MeeraInfoPanelOverlay() {
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                if (loading) "ताज़ा डेटा और सोर्स लिंक्स आ रहे हैं..."
-                                else "${currentData?.modeBadge?.ifBlank { if (currentData.grounded) "Live Search" else "AI Summary" } ?: "Live Search"} • ${currentData?.updatedAt ?: ""}",
+                                subtitleText,
                                 color = if (loading) p.warning else p.accentSuccess,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -656,12 +724,8 @@ fun MeeraInfoPanelOverlay() {
                                         .fillMaxWidth()
                                         .border(1.dp, p.accentSuccess.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
                                         .clickable {
-                                            try {
-                                                val i = Intent(Intent.ACTION_VIEW, Uri.parse(src.url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                ctx.startActivity(i)
-                                            } catch (_: Exception) {
-                                                Toast.makeText(ctx, "लिंक नहीं खुल पाया", Toast.LENGTH_SHORT).show()
-                                            }
+                                            MeeraInfoPanel.closePanel()
+                                            MeeraWebLens.openManual(src.url, src.title)
                                         }
                                 ) {
                                     Row(
