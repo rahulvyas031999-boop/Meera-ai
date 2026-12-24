@@ -313,10 +313,11 @@ object MeeraGalleryFinder {
     }
 
     /** Detailed See-Before-Send resolver: exact filename = <20ms instant; anything descriptive/generic = Gemini Brain visual check */
+    /** Honest Sensor + See-Before-Send resolver: exact/screenshot <20ms; downloads poll up to 6s & NEVER silently pick old WhatsApp photos! */
     fun findBestMatchingPhotoDetailed(ctx: Context, query: String): Triple<DevicePhotoItem?, String, String> {
         val q = query.trim()
         val low = q.lowercase(Locale.ROOT)
-        val recent = queryRecentDeviceImages(ctx, limit = 16)
+        var recent = queryRecentDeviceImages(ctx, limit = 16)
         if (recent.isEmpty()) return Triple(null, "गैलरी में कोई हाल की फ़ोटो नहीं मिली।", "")
 
         if (isExplicitImageFilename(q)) {
@@ -327,7 +328,6 @@ object MeeraGalleryFinder {
             }
         }
 
-        // <20ms Fast-Path #1: Pure screenshot requests (eliminates 35s vision wait after take_device_screenshot!)
         val pureScreenshotWords = setOf(
             "screenshot", "latest screenshot", "recent screenshot", "last screenshot", "new screenshot",
             "स्क्रीनशॉट", "ताज़ा स्क्रीनशॉट", "अभी वाला स्क्रीनशॉट", "abhi wala screenshot"
@@ -343,7 +343,6 @@ object MeeraGalleryFinder {
             }
         }
 
-        // <20ms Fast-Path #2: Generic 'latest' / 'downloaded' / 'chatgpt photo' requests (never times out!)
         val fastLatestWords = setOf(
             "latest", "recent", "last", "latest photo", "recent photo", "last photo",
             "latest image", "recent image", "last image", "new photo", "new image",
@@ -353,22 +352,44 @@ object MeeraGalleryFinder {
         )
         if (low.isBlank() || low in fastLatestWords) {
             val wantsDownloaded = low.contains("download") || low.contains("chatgpt") || low.contains("डाउनलोड")
-            val nonShot = recent.filterNot {
-                it.folder.lowercase(Locale.ROOT).contains("screenshot") ||
-                    it.displayName.lowercase(Locale.ROOT).startsWith("meera_screenshot_")
+            if (wantsDownloaded) {
+                // Honest 6-Second Download Sensor: wait up to 6s for a genuinely fresh (<=120s) non-WhatsApp image!
+                for (poll in 0..11) {
+                    val nowMs = System.currentTimeMillis()
+                    val freshDownload = recent.firstOrNull { ph ->
+                        val f = ph.folder.lowercase(Locale.ROOT)
+                        val n = ph.displayName.lowercase(Locale.ROOT)
+                        val isShotOrWa = f.contains("screenshot") || f.contains("whatsapp") || n.startsWith("meera_screenshot_")
+                        val isFresh = (nowMs - ph.modifiedMs) <= 120_000L
+                        !isShotOrWa && isFresh
+                    }
+                    if (freshDownload != null) {
+                        MeeraDebugLog.log("DOWNLOAD_SENSOR", "Verified fresh download (poll #$poll) -> ${freshDownload.displayName} [${freshDownload.folder}] (${freshDownload.relativeTimeLabel()})")
+                        return Triple(freshDownload, "verified fresh download in ${freshDownload.folder} (${freshDownload.relativeTimeLabel()})", "")
+                    }
+                    if (poll < 11) {
+                        try { Thread.sleep(500L) } catch (_: Exception) { break }
+                        recent = queryRecentDeviceImages(ctx, limit = 16)
+                    }
+                }
+                val newest = recent.firstOrNull()
+                val hint = if (newest != null) "${newest.displayName} (${newest.folder}, ${newest.relativeTimeLabel()})" else "none"
+                MeeraDebugLog.log("DOWNLOAD_SENSOR", "NOT_DOWNLOADED_YET after 6s wait for '$q' (newest=$hint)")
+                return Triple(
+                    null,
+                    "NOT_DOWNLOADED_YET: पिछले 2 मिनट में कोई नई डाउनलोड या ChatGPT इमेज गैलरी में सेव नहीं हुई (सबसे नई फ़ोटो $hint है)। पहले डाउनलोड पूरा होने दें या Download बटन दोबारा टैप करें!",
+                    ""
+                )
             }
-            val picked = if (wantsDownloaded) {
-                nonShot.firstOrNull {
-                    val f = it.folder.lowercase(Locale.ROOT)
-                    f.contains("picture") || f.contains("download") || f.contains("chatgpt")
-                } ?: nonShot.firstOrNull() ?: recent.first()
-            } else {
-                val nowMs = System.currentTimeMillis()
-                val freshNonShot = nonShot.firstOrNull { (nowMs - it.modifiedMs) < 15 * 60_000L }
-                freshNonShot ?: nonShot.firstOrNull() ?: recent.first()
+
+            // Generic 'latest photo' (not download): prefer newest non-screenshot, non-WhatsApp gallery photo
+            val nonShotNonWa = recent.filterNot {
+                val f = it.folder.lowercase(Locale.ROOT)
+                f.contains("screenshot") || f.contains("whatsapp") || it.displayName.lowercase(Locale.ROOT).startsWith("meera_screenshot_")
             }
-            MeeraDebugLog.log("SEE_BEFORE_SEND", "Instant latest-photo fast-path ('$q') -> ${picked.displayName} [${picked.folder}]")
-            return Triple(picked, "instant newest photo in ${picked.folder} (${picked.relativeTimeLabel()})", "")
+            val picked = nonShotNonWa.firstOrNull() ?: recent.firstOrNull { !it.folder.lowercase(Locale.ROOT).contains("screenshot") } ?: recent.first()
+            MeeraDebugLog.log("SEE_BEFORE_SEND", "Latest-photo resolver ('$q') -> ${picked.displayName} [${picked.folder}]")
+            return Triple(picked, "newest photo in ${picked.folder} (${picked.relativeTimeLabel()})", "")
         }
 
         return selectPhotoWithGeminiBrain(ctx, q.ifBlank { "latest photo" }, recent.take(8))

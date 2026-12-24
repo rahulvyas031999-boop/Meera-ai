@@ -853,28 +853,8 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 MeeraFileVault.resolveTargetFilesForQuery(appCtx, clean, MeeraFileVault.chipVisibleFlow.value)
             } else emptyList()
             if (targetFiles.isNotEmpty()) {
-                val cleanLow = clean.lowercase()
-                val hasCreateWord = listOf("बना", "शीट", "create", "make", "convert", "generate", "तैयार").any { cleanLow.contains(it) }
-                val wantsExcelFile = hasCreateWord && listOf("excel", "xlsx", "एक्सेल", "एक्सल", "शीट").any { cleanLow.contains(it) }
-                val wantsPdfFile = hasCreateWord && listOf("pdf", "पीडीएफ").any { cleanLow.contains(it) }
-                val wantsWordFile = hasCreateWord && listOf("word", "docx", "वर्ड").any { cleanLow.contains(it) }
-                val filesLabel = if (targetFiles.size == 1) "'${targetFiles.first().name}'" else "${targetFiles.size} फ़ाइलों"
+                // Brain-First: routeViaLlm already handles explicit file creation; here we only inspect/discuss attached files naturally.
                 val fileQueryCsv = targetFiles.joinToString(", ") { it.name }
-
-                if (wantsExcelFile || wantsPdfFile || wantsWordFile) {
-                    val outFmt = when {
-                        wantsExcelFile -> "EXCEL"
-                        wantsPdfFile -> "PDF"
-                        else -> "WORD"
-                    }
-                    _ui.update { it.copy(ai = "बस एक मिनट राहुल, मैं $filesLabel से क्लीन $outFmt तैयार कर रही हूँ…", lastToolStatus = "⏳ $outFmt बन रही है...") }
-                    val fileRes = MeeraFileStudio.createOrEditFile(appCtx, outFmt, clean, fileQueryCsv)
-                    val spoken = fileRes.spokenReply.ifBlank { "मैंने $filesLabel से क्लीन $outFmt तैयार कर दी है! खोलूँ या WhatsApp कर दूँ?" }
-                    _ui.update { it.copy(ai = spoken, lastToolStatus = "📊 $outFmt Ready", latencyMs = System.currentTimeMillis() - startAt) }
-                    appendChatLog("model", spoken)
-                    speakChatReplySafely(spoken, 360, clean, speakAloud)
-                    return@launch
-                }
                 val companionPrompt = clean + "\n\n(निर्देश: तुम राहुल की अपनी मीरा हो — बिल्कुल नेचुरल, गर्मजोशी भरी बोलचाल की हिंदी/हिंग्लिश में जवाब दो, रोबोट या फ़ॉर्मल रिपोर्ट की तरह नहीं। सभी अटैच की गई फ़ाइलों को ध्यान से देखकर पहले 2-3 सहज वाक्यों में साफ़ बताओ कि उनमें क्या है, और मुख्य बातें बिना कच्चे मार्कडाउन/सिंबल के आसान भाषा में समझाओ।)"
                 val analysis = MeeraFileVault.analyzeFilesWithGemini(appCtx, targetFiles, companionPrompt)
                 val statusTag = if (targetFiles.size == 1) "📎 ${targetFiles.first().name}" else "📎 ${targetFiles.size} फ़ाइलें"

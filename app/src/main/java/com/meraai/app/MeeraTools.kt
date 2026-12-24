@@ -346,21 +346,6 @@ object MeeraTools {
                 )
         )
 
-        funcs.put(
-            JSONObject()
-                .put("name", "play_macro")
-                .put("description", "Run one of the built-in multi-step task playbooks: 'chatgpt image', 'gemini image', 'gemini video', 'chatgpt se poochho', 'gemini se poochho'.")
-                .put(
-                    "parameters", JSONObject()
-                        .put("type", "OBJECT")
-                        .put(
-                            "properties", JSONObject()
-                                .put("name", JSONObject().put("type", "STRING").put("description", "Macro name, e.g., 'chatgpt image', 'gemini image', 'gemini video', 'chatgpt se poochho', 'gemini se poochho'"))
-                                .put("param", JSONObject().put("type", "STRING").put("description", "The prompt or question for the macro"))
-                        )
-                        .put("required", JSONArray().put("name"))
-                )
-        )
 
         funcs.put(
             JSONObject()
@@ -2286,11 +2271,16 @@ object MeeraTools {
         }
     }
 
+    /**
+     * Brain-First Reflex Router: ONLY ultra-critical Safety, Hardware & App-UI reflexes live here.
+     * All normal tasks (ChatGPT/Gemini, WhatsApp, YouTube, Calls, Apps, Briefing, Camera, Mode Switch)
+     * go straight to Gemini Brain so Meera understands full context, clarifies when needed, and adapts!
+     */
     fun tryDirectVoiceCommand(ctx: Context, userText: String): ToolExecutionResult {
         val raw = userText.trim().trimEnd('।', '.', '!', '?', ',', ' ')
         val low = raw.lowercase()
 
-        // 000a. Direct Voice Deep Sleep ON / OFF (बैकग्राउंड माइक व वेक-वर्ड पूरी तरह बंद/चालू)
+        // 1. Deep Sleep ON / OFF (hardware mic & wake-word kill switch)
         val deepSleepKeywords = listOf(
             "डीप स्लीप", "deep sleep", "बैकग्राउंड बंद", "background band", "background off",
             "वेक वर्ड बंद", "वेकवर्ड बंद", "wake word band", "wake word off",
@@ -2300,8 +2290,8 @@ object MeeraTools {
             "डीप स्लीप बंद", "डीप स्लीप ऑफ", "deep sleep off", "deep sleep band",
             "वेक वर्ड चालू", "वेक वर्ड ऑन", "wake word on", "wake word chalu"
         )
-        val deepBlockers = listOf("?", "क्या", "kya", "मत ", "mat ", "कैसे", "kaise", "क्यों", "kyu")
-        if (low.length <= 65 && deepBlockers.none { low.contains(it) }) {
+        val guardBlockers = listOf("?", "क्या", "kya", "मत ", "mat ", "नहीं", "nahi", "कैसे", "kaise", "क्यों", "kyu", "कहाँ", "कहां", "kahan", "कब", "kab")
+        if (low.length <= 65 && guardBlockers.none { low.contains(it) }) {
             if (deepSleepWakeOffPhrases.any { low.contains(it) }) {
                 MeeraWake.setDeepSleep(ctx, false)
                 return ToolExecutionResult(
@@ -2315,71 +2305,18 @@ object MeeraTools {
             }
         }
 
-        // 000. Direct Voice Sleep: सिर्फ़ छोटे और साफ़ आदेश पर (सवाल/मनाही वाले वाक्य पर नहीं)
+        // 2. Direct Voice Sleep (instant mic stop)
         val sleepPhrases = listOf(
             "सो जाओ", "बंद हो जाओ", "बाद में बात करते हैं", "बाद में बात करेंगे", "बाद में मिलते हैं",
             "माइक बंद कर", "माइक बटन को बंद", "माइक बटन बंद", "चुप हो जाओ", "बाय मीरा", "गुड नाइट",
             "go to sleep", "sleep now", "turn off mic", "stop listening", "bye meera", "good night",
             "so jao", "band ho jao", "mic band kar", "baad me baat karte", "baad mein baat karte"
         )
-        val sleepBlockers = listOf(
-            "?", "क्या", "kya", "मत ", "mat ", "नहीं", "nahi", "कैसे", "kaise", "क्यों", "kyu",
-            "कहाँ", "कहां", "kahan", "कब", "kab"
-        )
-        if (low.length <= 50 && sleepPhrases.any { low.contains(it) } && sleepBlockers.none { low.contains(it) }) {
+        if (low.length <= 50 && sleepPhrases.any { low.contains(it) } && guardBlockers.none { low.contains(it) }) {
             return executeFunctionCallInner(ctx, "stop_or_sleep_meera", JSONObject())
         }
 
-        // 00. Direct Personality / Mode Switch by Voice (बिना माइक बंद किए तुरंत स्विच)
-        val wantsSwitch = low.contains("मोड") || low.contains("mode") || low.contains("बुलाओ") || low.contains("bulao") ||
-            low.contains("बात कराओ") || low.contains("baat karao") || low.contains("स्विच") || low.contains("switch") ||
-            low.contains("एक्टिवेट") || low.contains("activate") || low.contains("ऑन करो") || low.contains("on karo") ||
-            low.contains("बन जाओ") || low.contains("ban jao") || low.contains("पर्सनैलिटी") || low.contains("personality")
-        val switchIntent = if (wantsSwitch) classifySwitchIntent(ctx, raw) else "not_switch"
-        if (switchIntent == "unsure") {
-            return ToolExecutionResult(
-                true, "confirm_switch",
-                "क्या आप चाहते हैं कि मैं मोड या पर्सनैलिटी बदल दूँ? अगर हाँ, तो साफ़ बोलिए, जैसे मॉड्यूलर मोड पर चलो।",
-                "VERIFIED_SUCCESS: Asked the user to confirm a mode or personality switch"
-            )
-        }
-        if (switchIntent == "switch") {
-            when {
-                low.contains("जारविस") || low.contains("जार्विस") || low.contains("jarvis") -> {
-                    val r = MeeraConfigBridge.onConfigChange?.invoke("Jarvis", null, null, null, null)
-                        ?: "Jarvis online, Boss! माइक चालू है, बताइए क्या कमांड है?"
-                    return ToolExecutionResult(true, "switch_system_config", r, "VERIFIED_SUCCESS: Switched to Jarvis")
-                }
-                low.contains("रुद्र") || low.contains("रुद्रा") || low.contains("rudra") -> {
-                    val r = MeeraConfigBridge.onConfigChange?.invoke("Rudra", null, null, null, null)
-                        ?: "रुद्रा हाज़िर है भाई! माइक चालू है, बोल क्या करना है?"
-                    return ToolExecutionResult(true, "switch_system_config", r, "VERIFIED_SUCCESS: Switched to Rudra")
-                }
-                (low.contains("मीरा") || low.contains("meera")) && !low.contains("डैशबोर्ड") && !low.contains("ऐप") -> {
-                    val r = MeeraConfigBridge.onConfigChange?.invoke("Meera", null, null, null, null)
-                        ?: "मैं आ गई राहुल! माइक चालू है, बताओ क्या बात करनी है?"
-                    return ToolExecutionResult(true, "switch_system_config", r, "VERIFIED_SUCCESS: Switched to Meera")
-                }
-                low.contains("गर्लफ्रेंड") || low.contains("girlfriend") -> {
-                    val turnOff = low.contains("बंद") || low.contains("ऑफ") || low.contains("off")
-                    val r = MeeraConfigBridge.onConfigChange?.invoke("Meera", null, !turnOff, null, null)
-                        ?: if (turnOff) "गर्लफ्रेंड मोड ऑफ कर दिया है।" else "गर्लफ्रेंड मोड ऑन हो गया है!"
-                    return ToolExecutionResult(true, "switch_system_config", r, "VERIFIED_SUCCESS: Girlfriend mode=${!turnOff}")
-                }
-                low.contains("मॉड्यूलर") || low.contains("modular") -> {
-                    val r = MeeraConfigBridge.onConfigChange?.invoke(null, null, null, "MODULAR", null)
-                        ?: "Modular मोड चालू हो गया है और माइक ऑन है!"
-                    return ToolExecutionResult(true, "switch_system_config", r, "VERIFIED_SUCCESS: Switched to MODULAR mode")
-                }
-                low.contains("लाइव मोड") || low.contains("live mode") -> {
-                    val r = MeeraConfigBridge.onConfigChange?.invoke(null, null, null, "LIVE", null)
-                        ?: "Live मोड चालू हो गया है और माइक ऑन है!"
-                    return ToolExecutionResult(true, "switch_system_config", r, "VERIFIED_SUCCESS: Switched to LIVE mode")
-                }
-            }
-        }
-
-        // 00A. Emergency SOS Trigger ("SOS activate kar do" / "बचाओ इमरजेंसी")
+        // 3. Emergency SOS / Stop SOS (0ms life-safety reflex)
         if (Regex("\\bsos\\b").containsMatchIn(low) || low.contains("एसओएस") || (low.contains("इमरजेंसी") && (low.contains("एक्टिवेट") || low.contains("बचाओ") || low.contains("अलर्ट")))) {
             if (low.contains("बंद") || low.contains("रोको") || low.contains("stop")) {
                 MeeraSiren.stop()
@@ -2387,112 +2324,19 @@ object MeeraTools {
             }
             return activateSosTool(ctx, "")
         }
-        // 00B. Voice Unlock Screen ("अनलॉक करो" / "लॉक खोलो")
+
+        // 4. Hardware Unlock & Find My Phone reflexes
         if (low == "अनलॉक करो" || low == "अनलॉक कर दो" || low == "लॉक खोलो" || low == "फोन अनलॉक करो" || low == "unlock karo" || low == "unlock phone") {
             return unlockPhoneScreenTool(ctx)
         }
-        val isInfoQ = listOf(
-            "क्या होता", "क्या होती", "क्या है", "कैसे काम", "कैसे करते", "कैसे सीख",
-            "समझाओ", "सिखाओ", "मतलब क्या", "what is", "how does", "how to learn", "explain"
-        ).any { low.contains(it) }
-
-        // 0A0. Direct Voice Daily Briefing ("मेरा डेली/इवनिंग/मॉर्निंग ब्रीफिंग बताओ")
-        if (!isInfoQ && (low.contains("ब्रीफिंग") || low.contains("briefing"))) {
-            val slot = when {
-                low.contains("मॉर्निंग") || low.contains("सुबह") || low.contains("morning") -> "morning"
-                low.contains("इवनिंग") || low.contains("शाम") || low.contains("evening") -> "evening"
-                low.contains("नाइट") || low.contains("रात") || low.contains("night") -> "night"
-                else -> "auto"
-            }
-            return MeeraDailyTasks.buildDailyBriefingTool(ctx, slot)
-        }
-        // 0A1. Voice Auto-Camera Vision Direct Fast-Path
-        if (low.contains("कैमरा बंद") || low.contains("camera band") || low.contains("close camera") || low.contains("विज़न बंद") || low.contains("vision band") || low.contains("vision off")) {
-            return MeeraVision.toggleCameraVisionTool(ctx, false, "auto")
-        }
-        if (low.contains("क्या तुम मुझे देख") || low.contains("मुझे देख पा रही") || low.contains("kya tum mujhe dekh") || low.contains("mujhe dekh pa rahi") || low.contains("can you see me") || low.contains("मैं कैसा लग रहा")) {
-            return MeeraVision.lookThroughCameraTool(ctx, "front", raw, keepOpen = true)
-        }
-        if (low.contains("मेरे सामने क्या है") || low.contains("mere samne kya hai") || low.contains("mere saamne kya hai") || low.contains("कैमरा से देखो")) {
-            return MeeraVision.lookThroughCameraTool(ctx, "back", raw, keepOpen = true)
-        }
-        // 0A. Find My Phone ("मेरा फोन कहाँ है")
         if (low.contains("मेरा फोन कहां") || low.contains("मेरा फ़ोन कहां") || low.contains("मेरा फोन कहाँ") || low.contains("mera phone kahan") || low.contains("phone kahan hai")) {
             return findMyPhoneTool(ctx)
         }
-        // 0B. Exact 1-Tap File Vault Photo-Status Button ONLY (NEVER auto-post hardcoded shayari on casual chat!)
+
+        // 5. Exact 1-Tap UI Buttons & Terminal / Dashboard / Home exits
         if (low == "अभी जो फोटो शेयर की है उसे whatsapp स्टेटस लगा दो" && MeeraFileVault.findFile(ctx, "photo") != null) {
             return postWhatsAppStatusTool(ctx, "", useSharedPhoto = true)
         }
-        // 1. Strict Scroll Guard: ONLY scroll when user explicitly says scroll / नीचे स्क्रॉल / ऊपर स्क्रॉल
-        if (low.contains("स्क्रॉल डाउन") || low.contains("नीचे स्क्रॉल") || low == "नीचे करो" || low.contains("scroll down")) {
-            val ok = MeeraAccessibilityService.instance?.performSystemAction("scroll_down") == true
-            return ToolExecutionResult(true, "screen_action", if (ok) "नीचे स्क्रॉल कर दिया है। और नीचे करूँ या कुछ खोलना है?" else "स्क्रॉल करने के लिए Accessibility ऑन करें।", "SUCCESS: Scrolled Down")
-        }
-        if (low.contains("स्क्रॉल अप") || low.contains("ऊपर स्क्रॉल") || low == "ऊपर करो" || low.contains("scroll up")) {
-            val ok = MeeraAccessibilityService.instance?.performSystemAction("scroll_up") == true
-            return ToolExecutionResult(true, "screen_action", if (ok) "ऊपर स्क्रॉल कर दिया है। आगे बताओ क्या करना है?" else "Accessibility ऑन करें।", "SUCCESS: Scrolled Up")
-        }
-        if (low == "बैक करो" || low == "पीछे जाओ" || low == "वापस आओ" || low == "go back" || low == "back") {
-            val ok = MeeraAccessibilityService.instance?.performSystemAction("back") == true
-            return ToolExecutionResult(true, "screen_action", if (ok) "पीछे आ गई। अब बताओ क्या करें?" else "Accessibility ऑन करें।", "SUCCESS: Back")
-        }
-
-        // 1B. Open-Chat Direct Message (जब यूज़र कहे "इस चैट में हाय भेजो" या WhatsApp खुला हो और कहे "मैसेज भेजो ...")
-        val openChatMatch = Regex("(?:इस चैट में|इसी चैट में|यहाँ|अंदर|is chat me|isi chat me|yahan)[ \t]*(.+?)[ \t]*(?:का मैसेज भेजो|मैसेज भेजो|लिखो|भेजो|bhejo|send karo)$", RegexOption.IGNORE_CASE).find(raw)
-        if (openChatMatch != null) {
-            val msg = openChatMatch.groupValues[1].replace(Regex("^(?:कि|ki)[ \t]*", RegexOption.IGNORE_CASE), "").trim()
-            if (msg.isNotBlank()) return sendInCurrentOpenChatTool(msg)
-        }
-        val activePkg = MeeraAccessibilityService.instance?.getActivePackage().orEmpty()
-        if (activePkg.contains("whatsapp") && !low.contains("को ") && (low.contains("मैसेज भेजो") || low.contains("message bhejo") || low.contains("लिखकर भेजो"))) {
-            val msg = raw.replace(Regex("(?i)^.*?(?:मैसेज भेजो|message bhejo|लिखकर भेजो)(?:[ \t]+कि|[ \t]+ki)?[ \t]*"), "").trim()
-            if (msg.isNotBlank()) return sendInCurrentOpenChatTool(msg)
-        }
-
-        // 2. Built-in Macro Triggers (ONLY simple explicit image-create commands; complex/download tasks go to Brain 2.0)
-        val hasCreateVerb = listOf("बनाओ", "बना दो", "बनवाओ", "जनरेट", "क्रिएट", "generate", "create", "make").any { low.contains(it) }
-        val wantsDownloadOrComplex = listOf("डाउनलोड", "सेव", "download", "save", "प्रॉम्प्ट", "prompt", "लोगो", "logo", "बात कर", "पूछो").any { low.contains(it) }
-        if (!isInfoQ && hasCreateVerb && !wantsDownloadOrComplex && (low.contains("chatgpt") || low.contains("चैटजीपीटी")) && (low.contains("इमेज") || low.contains("फोटो") || low.contains("image") || low.contains("photo"))) {
-            val promptClean = raw
-                .replace(Regex("(?i)(हेलो|मीरा|अरे|सुनो|चैटजीपीटी|chatgpt|में|मे|से|जाकर|जाओ|वहां पर|वहाँ पर|एक|की|का|इमेज|फोटो|image|photo|बनाओ|बना दो|बनवाओ|जनरेट करो|क्रिएट करो|create karo|generate karo)"), " ")
-                .replace(Regex("[।,.!]+"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-            if (promptClean.isNotBlank()) return runBuiltinMacro(ctx, "chatgpt image", promptClean)
-        }
-        if (!isInfoQ && hasCreateVerb && !wantsDownloadOrComplex && (low.contains("gemini") || low.contains("जेमिनी")) && (low.contains("इमेज") || low.contains("फोटो") || low.contains("image") || low.contains("photo"))) {
-            val promptClean = raw
-                .replace(Regex("(?i)(हेलो|मीरा|अरे|सुनो|gemini|जेमिनी|में|मे|से|जाकर|जाओ|एक|की|का|इमेज|फोटो|image|photo|बनाओ|बना दो|बनवाओ|जनरेट करो|create|generate)"), " ")
-                .replace(Regex("[।,.!]+"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-            if (promptClean.isNotBlank()) return runBuiltinMacro(ctx, "gemini image", promptClean)
-        }
-
-        // 2C. Direct Voice Progress % & Background Monitor Check
-        if (low.contains("कितना परसेंट") || low.contains("kitna percent") || low.contains("कितना प्रतिशत") ||
-            low.contains("कितना काम हुआ") || low.contains("kitna kaam hua") || low.contains("प्रोग्रेस क्या") || low.contains("progress kya")
-        ) {
-            return executeFunctionCallInner(ctx, "get_task_progress", JSONObject())
-        }
-        if (low.contains("बैकग्राउंड एक्टिविटी") || low.contains("background activity") || low.contains("क्या कर रही हो दिखाओ") || low.contains("बैकग्राउंड में क्या")) {
-            return executeFunctionCallInner(ctx, "open_background_monitor", JSONObject())
-        }
-
-        // 3. Screen Read & Notifications
-        if (low.contains("स्क्रीन पढ़") || low.contains("screen padh") || low.contains("स्क्रीन पर क्या") ||
-            low.contains("screen par kya") || low.contains("read screen")
-        ) {
-            return executeFunctionCall(ctx, "read_screen", JSONObject())
-        }
-        val hasNotifAction = listOf("पढ़ो", "पढ़कर", "बताओ", "दिखाओ", "चेक", "आया", "आए", "check", "read", "show", "किसका").any { low.contains(it) }
-        if (!isInfoQ && hasNotifAction && (low.contains("नोटिफिकेशन") || low.contains("notification") || low.contains("किसका मैसेज आया"))) {
-            val notifSummary = MeeraNotificationService.getLatestSummary()
-            return ToolExecutionResult(true, "read_notifications", "", "RECENT NOTIFICATIONS:\n$notifSummary")
-        }
-
-        // 4. Terminal Auto-Return on "नहीं / और कुछ नहीं करना" + Dashboard/Desktop Navigation
         val terminalDonePhrases = setOf(
             "नहीं", "नहीं बस", "नहीं कुछ नहीं", "और कुछ नहीं", "और कुछ नहीं करना", "कुछ नहीं करना",
             "कुछ नहीं", "बस इतना ही", "बस हो गया", "हो गया", "खत्म", "अब कुछ नहीं",
@@ -2508,48 +2352,7 @@ object MeeraTools {
         if (low == "होम स्क्रीन पे आओ" || low == "होम स्क्रीन पर आओ" || low == "डेस्कटॉप पे जाओ" || low == "डेस्कटॉप पर जाओ" || low == "desktop pe jao" || low == "desktop par jao" || low == "go home" || low == "home screen") {
             val svc = MeeraAccessibilityService.instance
             if (svc != null && svc.performSystemAction("home")) {
-                return ToolExecutionResult(true, "screen_action", "आ गई फोन की होम स्क्रीन (डेस्कटॉप) पर, बताइए अब क्या करना है?", "SUCCESS: Navigated to Phone Desktop/Home")
-            }
-        }
-
-        // 5. YouTube Search vs Auto-Play (STRICT: requires explicit play/search verb so casual talk never hijacks YouTube!)
-        val ytMatch = Regex("(?:youtube[ \t]*(?:पर|पे|में|par|pe|me)|यूट्यूब[ \t]*(?:पर|पे|में))[ \t]+(.+?)[ \t]+(चलाओ|चला दो|प्ले करो|लगाओ|लगा दो|सर्च करो|खोजो|play|search)$", RegexOption.IGNORE_CASE).find(raw)
-        if (!isInfoQ && ytMatch != null) {
-            val song = ytMatch.groupValues[1].replace(Regex("(?i)(गाना|सॉन्ग|वीडियो|song|video)$"), "").trim()
-            val verb = ytMatch.groupValues.getOrNull(2).orEmpty().lowercase()
-            val shouldPlay = !verb.contains("सर्च") && !verb.contains("खोज") && !verb.contains("search")
-            if (song.isNotBlank()) return playOrSearchMedia(ctx, song, "youtube", autoPlay = shouldPlay)
-        }
-
-        // 6. WhatsApp Message Command
-        val waMatch = Regex("(.+?)[ \t]+को[ \t]+(?:whatsapp|व्हाट्सएप|व्हाट्सऐप).*?(?:मैसेज|message)[ \t]+(?:भेजो|करो|लिखो)(?:[ \t]+कि|[ \t]+ki)?[ \t]*(.*)", RegexOption.IGNORE_CASE).find(raw)
-        if (waMatch != null) {
-            val person = waMatch.groupValues[1].replace(Regex("^(?:मीरा|अरे|सुनो|एक काम करो)[ \t]*"), "").trim()
-            val msg = waMatch.groupValues[2].trim()
-            return sendWhatsAppVerified(ctx, person, msg)
-        }
-
-        // 7. Phone Call Command
-        val callMatch = Regex("(.+?)[ \t]+को[ \t]+(?:कॉल|फोन|call|phone)[ \t]+(?:लगाओ|करो|मिलाओ|लगा दो)", RegexOption.IGNORE_CASE).find(raw)
-        if (callMatch != null) {
-            val person = callMatch.groupValues[1].replace(Regex("^(?:मीरा|अरे|सुनो)[ \t]*"), "").trim()
-            return callPerson(ctx, person)
-        }
-
-        // 8. Open App Command
-        val openPatterns = listOf(
-            Regex("^(?:मीरा|अरे|सुनो|प्लीज)?[ \t]*(.+?)[ \t]+(?:ओपन करो|ओपन कर दो|खोलो|खोल दो|चालू करो|open karo|open kar do|kholo|khol do)$", RegexOption.IGNORE_CASE),
-            Regex("^(?:open|launch)[ \t]+(.+)$", RegexOption.IGNORE_CASE)
-        )
-        for (pat in openPatterns) {
-            val m = pat.find(raw)
-            if (m != null) {
-                val appCandidate = m.groupValues[1]
-                    .replace(Regex("(?:ऐप|app|एप्लीकेशन|application)$", RegexOption.IGNORE_CASE), "")
-                    .trim()
-                if (appCandidate.length in 2..25 && !appCandidate.contains(" और ") && !appCandidate.contains(" and ") && openAppByName(ctx, appCandidate)) {
-                    return ToolExecutionResult(true, "open_app", "$appCandidate खोल दिया है! बताओ इसमें आगे क्या करना है?", "SUCCESS: Opened $appCandidate")
-                }
+                return ToolExecutionResult(true, "screen_action", "आ गई फोन की होम स्क्रीन पर, बताइए अब क्या करना है?", "SUCCESS: Navigated to Phone Home")
             }
         }
 
@@ -3274,21 +3077,24 @@ object MeeraTools {
             val caption: String
             val postedLabel: String
 
-            val freshGalleryPhoto = if (useLatestGalleryPhoto || photoQuery.isNotBlank()) {
-                MeeraGalleryFinder.findBestMatchingPhotoDetailed(ctx, photoQuery.ifBlank { "latest downloaded image" }).first
-            } else if (useSharedPhoto) {
+            val galleryLookup = if (useLatestGalleryPhoto || photoQuery.isNotBlank()) {
+                MeeraGalleryFinder.findBestMatchingPhotoDetailed(ctx, photoQuery.ifBlank { "latest downloaded image" })
+            } else null
+            val freshGalleryPhoto = galleryLookup?.first ?: if (useSharedPhoto) {
                 val newest = MeeraGalleryFinder.queryRecentDeviceImages(ctx, limit = 4).firstOrNull {
-                    !it.folder.lowercase(Locale.ROOT).contains("screenshot")
+                    val f = it.folder.lowercase(Locale.ROOT)
+                    !f.contains("screenshot") && !f.contains("whatsapp")
                 }
                 val vaultTs = sharedPhoto?.timestamp ?: 0L
-                if (newest != null && (System.currentTimeMillis() - newest.modifiedMs) < 5 * 60_000L && newest.modifiedMs > vaultTs) newest else null
+                if (newest != null && (System.currentTimeMillis() - newest.modifiedMs) < 2 * 60_000L && newest.modifiedMs > vaultTs) newest else null
             } else null
 
             if ((useLatestGalleryPhoto || photoQuery.isNotBlank()) && freshGalleryPhoto == null) {
+                val honestReason = galleryLookup?.second?.ifBlank { "NOT_DOWNLOADED_YET" } ?: "NOT_DOWNLOADED_YET"
                 return ToolExecutionResult(
                     true, "post_whatsapp_status",
-                    "मुझे गैलरी में अभी की डाउनलोड या नई फोटो नहीं मिली। कृपया पहले इमेज सेव होने दें या नाम बताइए!",
-                    "FAILED: No matching recent Gallery image found for WhatsApp Status."
+                    "अभी गैलरी में नई डाउनलोड फोटो सेव नहीं हुई है — पहले डाउनलोड पूरा होने देती हूँ या दोबारा सेव करती हूँ!",
+                    "FAILED_HONEST_SENSOR: $honestReason — Do NOT post any old photo! Wait or re-tap Download in the source app first."
                 )
             }
 
