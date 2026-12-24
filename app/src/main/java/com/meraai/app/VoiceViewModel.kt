@@ -115,11 +115,26 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         proactiveObserverJob = null
     }
 
+    private fun toSafeSoftwareBitmap(bmp: android.graphics.Bitmap): android.graphics.Bitmap {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            bmp.config == android.graphics.Bitmap.Config.HARDWARE
+        ) {
+            val sw = bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+            try { bmp.recycle() } catch (_: Throwable) {}
+            return sw
+        }
+        return bmp
+    }
+
     private fun computeQuickLumaGrid(bmp: android.graphics.Bitmap): IntArray {
-        val small = android.graphics.Bitmap.createScaledBitmap(bmp, 24, 24, true)
+        val sw = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            bmp.config == android.graphics.Bitmap.Config.HARDWARE
+        ) bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false) else bmp
+        val small = android.graphics.Bitmap.createScaledBitmap(sw, 24, 24, true)
         val px = IntArray(24 * 24)
         small.getPixels(px, 0, 24, 0, 0, 24, 24)
-        if (small !== bmp) small.recycle()
+        if (small !== sw) small.recycle()
+        if (sw !== bmp) sw.recycle()
         return IntArray(px.size) { i ->
             val c = px[i]
             (((c shr 16) and 0xFF) * 3 + ((c shr 8) and 0xFF) * 6 + (c and 0xFF)) / 10
@@ -134,14 +149,18 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
     }
 
     private fun compressVisionJpeg(bmp: android.graphics.Bitmap): ByteArray {
-        val maxW = 540
-        val target = if (bmp.width > maxW) {
-            val h = (bmp.height * maxW / bmp.width).coerceAtLeast(1)
-            android.graphics.Bitmap.createScaledBitmap(bmp, maxW, h, true)
-        } else bmp
+        val sw = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            bmp.config == android.graphics.Bitmap.Config.HARDWARE
+        ) bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false) else bmp
+        val maxW = 440
+        val target = if (sw.width > maxW) {
+            val h = (sw.height * maxW / sw.width).coerceAtLeast(1)
+            android.graphics.Bitmap.createScaledBitmap(sw, maxW, h, true)
+        } else sw
         val bos = java.io.ByteArrayOutputStream()
-        target.compress(android.graphics.Bitmap.CompressFormat.JPEG, 68, bos)
-        if (target !== bmp) target.recycle()
+        target.compress(android.graphics.Bitmap.CompressFormat.JPEG, 56, bos)
+        if (target !== sw) target.recycle()
+        if (sw !== bmp) sw.recycle()
         return bos.toByteArray()
     }
 
@@ -159,10 +178,13 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         _ui.update { it.copy(lastToolStatus = "👀 स्क्रीन देख रही हूँ...") }
 
         proactiveObserverJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
             suspend fun grabBmp(): android.graphics.Bitmap? = kotlinx.coroutines.withTimeoutOrNull(2200L) {
                 kotlinx.coroutines.suspendCancellableCoroutine<android.graphics.Bitmap?> { cont ->
                     svc.captureScreenshot { b -> if (cont.isActive) cont.resumeWith(Result.success(b)) }
                 }
+            }?.let { raw ->
+                try { toSafeSoftwareBitmap(raw) } catch (_: Throwable) { try { raw.recycle() } catch (_: Throwable) {}; null }
             }
             val baselineGrid: IntArray? = grabBmp()?.let { b -> try { computeQuickLumaGrid(b) } finally { b.recycle() } }
             var prevGrid: IntArray? = baselineGrid
@@ -217,7 +239,13 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 }
                 kotlinx.coroutines.delay(3200L)
             }
-            proactiveObserverJob = null
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                MeeraDebugLog.log("SCREEN_OBSERVER", "Safe observer error: ${t.javaClass.simpleName}: ${t.message}")
+            } finally {
+                proactiveObserverJob = null
+            }
         }
         return true
     }
