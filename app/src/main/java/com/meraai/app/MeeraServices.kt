@@ -512,8 +512,71 @@ class MeeraAccessibilityService : AccessibilityService() {
         return blocked
     }
 
+    private val tapRingHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Live Visual Tap Target Ring (non-blocking TYPE_ACCESSIBILITY_OVERLAY ripple on every automated tap) */
+    fun showTapRing(x: Float, y: Float) {
+        if (x <= 0f || y <= 0f) return
+        tapRingHandler.post {
+            try {
+                val wm = getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager ?: return@post
+                val density = resources.displayMetrics.density
+                val sizePx = (74f * density).toInt().coerceAtLeast(80)
+                val ringView = object : android.view.View(this@MeeraAccessibilityService) {
+                    var prog = 0f
+                    private val ringPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.STROKE
+                        strokeWidth = 3.5f * density
+                        color = android.graphics.Color.parseColor("#FF4D6D")
+                    }
+                    private val dotPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.FILL
+                        color = android.graphics.Color.parseColor("#FF4D6D")
+                    }
+                    override fun onDraw(canvas: android.graphics.Canvas) {
+                        val cx = width / 2f
+                        val cy = height / 2f
+                        val alpha = ((1f - prog) * 235f).toInt().coerceIn(0, 255)
+                        val outerR = (10f + 24f * prog) * density
+                        ringPaint.alpha = alpha
+                        dotPaint.alpha = ((1f - prog * 0.85f) * 210f).toInt().coerceIn(0, 255)
+                        canvas.drawCircle(cx, cy, outerR, ringPaint)
+                        canvas.drawCircle(cx, cy, 5.5f * density, dotPaint)
+                    }
+                }
+                val lp = android.view.WindowManager.LayoutParams(
+                    sizePx,
+                    sizePx,
+                    android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    android.graphics.PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = android.view.Gravity.TOP or android.view.Gravity.START
+                    this.x = (x - sizePx / 2f).toInt()
+                    this.y = (y - sizePx / 2f).toInt()
+                }
+                wm.addView(ringView, lp)
+                val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 460L
+                    addUpdateListener { va ->
+                        ringView.prog = (va.animatedValue as Float)
+                        ringView.invalidate()
+                    }
+                }
+                anim.start()
+                tapRingHandler.postDelayed({
+                    try { wm.removeViewImmediate(ringView) } catch (_: Throwable) {}
+                }, 490L)
+            } catch (_: Throwable) {}
+        }
+    }
+
     fun tapCoordinates(x: Float, y: Float): Boolean {
         if (isPaymentAppActive()) return false
+        showTapRing(x, y)
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 95)
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
@@ -1198,6 +1261,7 @@ class MeeraAccessibilityService : AccessibilityService() {
                     cur = cur.parent
                     continue
                 }
+                if (!r.isEmpty) showTapRing(r.exactCenterX(), r.exactCenterY())
                 if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
             }
             cur = cur.parent

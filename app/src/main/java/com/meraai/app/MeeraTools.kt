@@ -439,12 +439,23 @@ object MeeraTools {
         )
         funcs.put(
             JSONObject()
-                .put("name", "post_whatsapp_status")
-                .put("description", "Post to the user's WhatsApp Status (My status). If the user wants to post a photo/image they shared or attached with Meera (e.g. 'jo photo share ki thi wo WhatsApp status laga do'), set use_shared_photo=true. Otherwise provide status_text to design a poster card.")
+                .put("name", "take_screenshot_and_send_whatsapp")
+                .put("description", "1-Command Fast Flow (~6s): Immediately captures a spotless screenshot of the current screen AND sends that exact screenshot to the requested WhatsApp contact, number, or group without slow vision scanning.")
                 .put("parameters", JSONObject().put("type", "OBJECT")
                     .put("properties", JSONObject()
-                        .put("status_text", JSONObject().put("type", "STRING").put("description", "Quote/shayari text for poster OR optional caption when posting a shared photo"))
-                        .put("use_shared_photo", JSONObject().put("type", "BOOLEAN").put("description", "true to post the latest shared/attached photo from MeeraFileVault directly as WhatsApp Status"))))
+                        .put("recipient", JSONObject().put("type", "STRING").put("description", "WhatsApp contact name, phone number, or group name, e.g. 'Ankit Traders' or '9799032898'")))
+                    .put("required", JSONArray().put("recipient")))
+        )
+        funcs.put(
+            JSONObject()
+                .put("name", "post_whatsapp_status")
+                .put("description", "Post to the user's WhatsApp Status (My status). Set use_latest_gallery_photo=true (or photo_query='latest downloaded image') to post a freshly downloaded ChatGPT/Gallery/Camera image directly as WhatsApp Status! Set use_shared_photo=true for a MeeraFileVault photo, or provide status_text for a quote poster.")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("status_text", JSONObject().put("type", "STRING").put("description", "Quote/shayari text for poster OR optional caption when posting a photo"))
+                        .put("use_shared_photo", JSONObject().put("type", "BOOLEAN").put("description", "true to post the latest shared/attached photo from MeeraFileVault"))
+                        .put("use_latest_gallery_photo", JSONObject().put("type", "BOOLEAN").put("description", "true to post the newest downloaded/ChatGPT/Camera photo from the phone Gallery directly as WhatsApp Status"))
+                        .put("photo_query", JSONObject().put("type", "STRING").put("description", "Optional Gallery photo query, e.g. 'latest downloaded image', 'Python thumbnail', or 'screenshot'"))))
         )
         funcs.put(
             JSONObject()
@@ -1418,10 +1429,27 @@ object MeeraTools {
                 val replyMsg = args.optString("reply_message", "").trim()
                 replyWhatsAppSmartTool(ctx, sender, replyMsg)
             }
+            "take_screenshot_and_send_whatsapp" -> {
+                val rec = args.optString("recipient", "").trim()
+                if (rec.isBlank()) {
+                    ToolExecutionResult(true, name, "स्क्रीनशॉट किसको WhatsApp पर भेजना है, नाम या नंबर बताइए?", "ERROR: empty recipient")
+                } else {
+                    val shotRes = MeeraCommandChain.takeDeviceScreenshot(ctx)
+                    if (!shotRes.rawDataForAi.startsWith("VERIFIED_SUCCESS:")) {
+                        shotRes
+                    } else {
+                        val savedName = Regex("Meera_Screenshot_[0-9_]+\\.png").find(shotRes.rawDataForAi)?.value ?: "screenshot"
+                        try { Thread.sleep(280L) } catch (_: Exception) {}
+                        sendFileOnWhatsAppTool(ctx, savedName, rec)
+                    }
+                }
+            }
             "post_whatsapp_status" -> {
                 val stText = args.optString("status_text", "").trim()
                 val useShared = args.optBoolean("use_shared_photo", false)
-                postWhatsAppStatusTool(ctx, stText, useSharedPhoto = useShared)
+                val useLatestGallery = args.optBoolean("use_latest_gallery_photo", false)
+                val photoQuery = args.optString("photo_query", "").trim()
+                postWhatsAppStatusTool(ctx, stText, useSharedPhoto = useShared, useLatestGalleryPhoto = useLatestGallery, photoQuery = photoQuery)
             }
             "find_or_show_device_photo" -> {
                 val q = args.optString("query", "latest").trim()
@@ -3229,16 +3257,42 @@ object MeeraTools {
         }
     }
 
-    private fun postWhatsAppStatusTool(ctx: Context, rawStatusText: String, useSharedPhoto: Boolean = false): ToolExecutionResult {
+    private fun postWhatsAppStatusTool(
+        ctx: Context,
+        rawStatusText: String,
+        useSharedPhoto: Boolean = false,
+        useLatestGalleryPhoto: Boolean = false,
+        photoQuery: String = ""
+    ): ToolExecutionResult {
         val waPkg = resolveWhatsAppPackage(ctx)
-        val sharedPhoto = if (useSharedPhoto || rawStatusText.isBlank()) MeeraFileVault.findFile(ctx, "photo") else null
+        val sharedPhoto = if (useSharedPhoto || (rawStatusText.isBlank() && !useLatestGalleryPhoto && photoQuery.isBlank())) {
+            MeeraFileVault.findFile(ctx, "photo")
+        } else null
         return try {
             val uri: Uri
             val mimeType: String
             val caption: String
             val postedLabel: String
 
-            if (useSharedPhoto && sharedPhoto == null) {
+            val freshGalleryPhoto = if (useLatestGalleryPhoto || photoQuery.isNotBlank()) {
+                MeeraGalleryFinder.findBestMatchingPhotoDetailed(ctx, photoQuery.ifBlank { "latest downloaded image" }).first
+            } else if (useSharedPhoto) {
+                val newest = MeeraGalleryFinder.queryRecentDeviceImages(ctx, limit = 4).firstOrNull {
+                    !it.folder.lowercase(Locale.ROOT).contains("screenshot")
+                }
+                val vaultTs = sharedPhoto?.timestamp ?: 0L
+                if (newest != null && (System.currentTimeMillis() - newest.modifiedMs) < 5 * 60_000L && newest.modifiedMs > vaultTs) newest else null
+            } else null
+
+            if ((useLatestGalleryPhoto || photoQuery.isNotBlank()) && freshGalleryPhoto == null) {
+                return ToolExecutionResult(
+                    true, "post_whatsapp_status",
+                    "मुझे गैलरी में अभी की डाउनलोड या नई फोटो नहीं मिली। कृपया पहले इमेज सेव होने दें या नाम बताइए!",
+                    "FAILED: No matching recent Gallery image found for WhatsApp Status."
+                )
+            }
+
+            if (useSharedPhoto && sharedPhoto == null && freshGalleryPhoto == null) {
                 return ToolExecutionResult(
                     true, "post_whatsapp_status",
                     "अभी मेरे पास आपकी कोई शेयर की हुई फोटो नहीं है। पहले Gallery से कोई फोटो Meera AI में शेयर या अटैच करें!",
@@ -3246,7 +3300,13 @@ object MeeraTools {
                 )
             }
 
-            if (sharedPhoto != null && (useSharedPhoto || rawStatusText.isBlank())) {
+            if (freshGalleryPhoto != null) {
+                uri = freshGalleryPhoto.uri
+                mimeType = freshGalleryPhoto.mimeType.ifBlank { "image/*" }
+                caption = rawStatusText.trim()
+                postedLabel = "ताज़ा गैलरी फोटो (${freshGalleryPhoto.displayName})"
+                try { ctx.grantUriPermission(waPkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
+            } else if (sharedPhoto != null && (useSharedPhoto || rawStatusText.isBlank())) {
                 uri = MeeraFileVault.getShareUri(ctx, sharedPhoto, waPkg)
                     ?: return ToolExecutionResult(true, "post_whatsapp_status", "शेयर की हुई फोटो का लिंक नहीं बन पाया।", "ERROR: FileProvider URI failed")
                 mimeType = sharedPhoto.mimeType.ifBlank { "image/*" }

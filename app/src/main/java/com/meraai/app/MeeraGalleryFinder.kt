@@ -47,8 +47,8 @@ data class DevicePhotoItem(
 
 object MeeraGalleryFinder {
     private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .build()
 
     private val GENERIC_IMAGE_WORDS = setOf(
@@ -270,7 +270,7 @@ object MeeraGalleryFinder {
                     .put("maxOutputTokens", 256)
             )
         val apiHost = "generativelanguage." + "googleapis.com"
-        for (model in listOf("gemini-helium", "gemini-3.8-flash", "gemini-flash-lite-latest")) {
+        for (model in listOf("gemini-flash-lite-latest", "gemini-helium", "gemini-3.8-flash")) {
             try {
                 val activeBody = if (model.contains("helium")) {
                     JSONObject(body.toString()).apply {
@@ -325,6 +325,50 @@ object MeeraGalleryFinder {
             if (exact != null) {
                 return Triple(exact, "exact filename match in ${exact.folder}", "")
             }
+        }
+
+        // <20ms Fast-Path #1: Pure screenshot requests (eliminates 35s vision wait after take_device_screenshot!)
+        val pureScreenshotWords = setOf(
+            "screenshot", "latest screenshot", "recent screenshot", "last screenshot", "new screenshot",
+            "स्क्रीनशॉट", "ताज़ा स्क्रीनशॉट", "अभी वाला स्क्रीनशॉट", "abhi wala screenshot"
+        )
+        if (low in pureScreenshotWords) {
+            val shot = recent.firstOrNull {
+                it.folder.lowercase(Locale.ROOT).contains("screenshot") ||
+                    it.displayName.lowercase(Locale.ROOT).contains("screenshot")
+            }
+            if (shot != null) {
+                MeeraDebugLog.log("SEE_BEFORE_SEND", "Instant screenshot fast-path -> ${shot.displayName} [${shot.folder}]")
+                return Triple(shot, "instant newest screenshot in ${shot.folder}", "")
+            }
+        }
+
+        // <20ms Fast-Path #2: Generic 'latest' / 'downloaded' / 'chatgpt photo' requests (never times out!)
+        val fastLatestWords = setOf(
+            "latest", "recent", "last", "latest photo", "recent photo", "last photo",
+            "latest image", "recent image", "last image", "new photo", "new image",
+            "downloaded", "downloaded photo", "downloaded image", "latest downloaded image",
+            "latest downloaded photo", "chatgpt photo", "chatgpt image", "latest chatgpt photo",
+            "नई फोटो", "अभी वाली फोटो", "ताज़ा फोटो", "डाउनलोड फोटो"
+        )
+        if (low.isBlank() || low in fastLatestWords) {
+            val wantsDownloaded = low.contains("download") || low.contains("chatgpt") || low.contains("डाउनलोड")
+            val nonShot = recent.filterNot {
+                it.folder.lowercase(Locale.ROOT).contains("screenshot") ||
+                    it.displayName.lowercase(Locale.ROOT).startsWith("meera_screenshot_")
+            }
+            val picked = if (wantsDownloaded) {
+                nonShot.firstOrNull {
+                    val f = it.folder.lowercase(Locale.ROOT)
+                    f.contains("picture") || f.contains("download") || f.contains("chatgpt")
+                } ?: nonShot.firstOrNull() ?: recent.first()
+            } else {
+                val nowMs = System.currentTimeMillis()
+                val freshNonShot = nonShot.firstOrNull { (nowMs - it.modifiedMs) < 15 * 60_000L }
+                freshNonShot ?: nonShot.firstOrNull() ?: recent.first()
+            }
+            MeeraDebugLog.log("SEE_BEFORE_SEND", "Instant latest-photo fast-path ('$q') -> ${picked.displayName} [${picked.folder}]")
+            return Triple(picked, "instant newest photo in ${picked.folder} (${picked.relativeTimeLabel()})", "")
         }
 
         return selectPhotoWithGeminiBrain(ctx, q.ifBlank { "latest photo" }, recent.take(8))
