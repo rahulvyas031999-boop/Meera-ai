@@ -169,10 +169,10 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
 
         for (m in modelList) {
             val levels = when {
-                isDeep && m == firstModel -> listOf("HIGH", "LOW", null)
-                m.contains("helium") -> listOf("MEDIUM", "LOW", null)
-                m.contains("3.8") || m.contains("3.7") || m.contains("3.6") -> listOf("LOW", null)
-                m.contains("3.1") -> listOf("MINIMAL", null)
+                isDeep && m == firstModel -> listOf("HIGH")
+                m.contains("helium") -> listOf("MEDIUM")
+                m.contains("3.8") || m.contains("3.7") || m.contains("3.6") -> listOf("LOW")
+                m.contains("3.1") -> listOf("MINIMAL")
                 else -> listOf(null)
             }
             for (lv in levels) {
@@ -190,7 +190,9 @@ class GeminiRest(private val http: OkHttpClient, private val key: () -> String) 
                 val call = http.newCall(request(m, "streamGenerateContent", body, sse = true))
                 val handle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
                 try {
-                    val resp = call.await().okOrThrow()
+                    val rawResp = kotlinx.coroutines.withTimeoutOrNull(18_000L) { call.await() }
+                        ?: run { call.cancel(); throw java.io.IOException("HTTP 503 Timeout after 18s") }
+                    val resp = rawResp.okOrThrow()
                     var finishReason = ""
                     val fullEmitted = StringBuilder()
                     resp.use { r ->

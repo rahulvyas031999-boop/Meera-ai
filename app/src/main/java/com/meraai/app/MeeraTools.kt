@@ -36,6 +36,8 @@ data class BuiltinMacro(
 )
 
 object MeeraTools {
+    @Volatile var onStartScreenObserver: ((String, Int) -> Boolean)? = null
+    @Volatile var onStopScreenObserver: (() -> Unit)? = null
 
     private val KNOWN_APPS = mapOf(
         "meera" to listOf("com.meraai.app"),
@@ -789,6 +791,16 @@ object MeeraTools {
         )
         funcs.put(
             JSONObject()
+                .put("name", "watch_screen_progress")
+                .put("description", "Start Meera's silent Proactive Visual Screen Observer for ANY app (ChatGPT, Gemini, Canva, Video Export, File/Page loading). Quietly watches the screen every 3.2s without blocking voice or tapping anything, and automatically sends you a fresh live screenshot the exact moment the generated image/output finishes and settles so you can download it or inform Rahul!")
+                .put("parameters", JSONObject().put("type", "OBJECT")
+                    .put("properties", JSONObject()
+                        .put("goal", JSONObject().put("type", "STRING").put("description", "What you are waiting to finish on screen, e.g. 'ChatGPT logo generation -> auto-download -> return to Meera'"))
+                        .put("timeout_seconds", JSONObject().put("type", "INTEGER").put("description", "Max seconds to observe (default 90)")))
+                    .put("required", JSONArray().put("goal")))
+        )
+        funcs.put(
+            JSONObject()
                 .put("name", "toggle_live_screen_watch")
                 .put("description", "Start or stop live continuous screen watching (streams screen frames to Live AI every 2.8s) for live BGMI gameplay commentary or live app assistance.")
                 .put("parameters", JSONObject().put("type", "OBJECT")
@@ -1247,7 +1259,7 @@ object MeeraTools {
                             "SENT_VERIFIED" -> return ToolExecutionResult(
                                 true, name,
                                 "टाइप करके भेज दिया है।",
-                                "VERIFIED_SUCCESS: Typed and sent '$target' (input box cleared/submitted)."
+                                "VERIFIED_SUCCESS: Typed and ALREADY SUBMITTED '$target' (input box cleared). DO NOT tap Send again! If this starts image/logo/output generation, immediately call watch_screen_progress."
                             )
                             "TYPED_ONLY" -> return ToolExecutionResult(
                                 true, name,
@@ -1957,6 +1969,13 @@ object MeeraTools {
             "open_stock_chart" -> {
                 val stock = args.optString("stock_name", "").trim()
                 analyzeStockChartTool(ctx, stock)
+            }
+            "watch_screen_progress" -> {
+                val goal = args.optString("goal", "Wait for current screen output to complete").trim()
+                val sec = args.optInt("timeout_seconds", 90).coerceIn(15, 180)
+                val ok = onStartScreenObserver?.invoke(goal, sec) == true
+                if (ok) ToolExecutionResult(true, name, "", "VERIFIED_SUCCESS: Proactive Screen Observer is now silently watching for '$goal' (up to ${sec}s). Do NOT call finish_mission yet and do NOT tap anything — wait silently until [PROACTIVE_SCREEN_READY] wakes you with the finished screenshot.")
+                else ToolExecutionResult(true, name, "", "UNAVAILABLE: Proactive Screen Observer requires Live Mode, Android 11+, and an external app in foreground.")
             }
             "toggle_live_screen_watch" -> {
                 val en = args.optBoolean("enable", true)
