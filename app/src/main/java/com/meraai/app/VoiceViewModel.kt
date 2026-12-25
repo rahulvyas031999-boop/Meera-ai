@@ -126,14 +126,21 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         return bmp
     }
 
+    /** Crops ONLY inner center 72%x64% content area — 100% immune to rainbow edge border, status bar KB/s & floating pill! */
     private fun computeQuickLumaGrid(bmp: android.graphics.Bitmap): IntArray {
         val sw = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
             bmp.config == android.graphics.Bitmap.Config.HARDWARE
         ) bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false) else bmp
-        val small = android.graphics.Bitmap.createScaledBitmap(sw, 24, 24, true)
+        val x0 = (sw.width * 0.14f).toInt().coerceIn(0, (sw.width - 24).coerceAtLeast(0))
+        val y0 = (sw.height * 0.18f).toInt().coerceIn(0, (sw.height - 24).coerceAtLeast(0))
+        val cw = (sw.width * 0.72f).toInt().coerceIn(24, (sw.width - x0).coerceAtLeast(1))
+        val ch = (sw.height * 0.64f).toInt().coerceIn(24, (sw.height - y0).coerceAtLeast(1))
+        val cropped = if (sw.width >= 60 && sw.height >= 60) android.graphics.Bitmap.createBitmap(sw, x0, y0, cw, ch) else sw
+        val small = android.graphics.Bitmap.createScaledBitmap(cropped, 24, 24, true)
         val px = IntArray(24 * 24)
         small.getPixels(px, 0, 24, 0, 0, 24, 24)
-        if (small !== sw) small.recycle()
+        if (small !== cropped) small.recycle()
+        if (cropped !== sw) cropped.recycle()
         if (sw !== bmp) sw.recycle()
         return IntArray(px.size) { i ->
             val c = px[i]
@@ -191,9 +198,11 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             val baselineSig = svc.getScreenSignature()
             var seenMajorChange = false
             var stableAfterChange = 0
-            val deadline = System.currentTimeMillis() + cappedSec * 1000L
+            val startAt = System.currentTimeMillis()
+            val deadline = startAt + cappedSec * 1000L
+            val transientSystemPkgs = setOf("com.android.systemui", "android", "com.vivo.screenshot", "com.miui.screenshot")
 
-            kotlinx.coroutines.delay(4500L)
+            kotlinx.coroutines.delay(4000L)
             while (active && live?.ready == true && System.currentTimeMillis() < deadline) {
                 if (st == VState.USER_SPEAKING || activeToolsInFlight.get() > 0) {
                     kotlinx.coroutines.delay(1500L)
@@ -201,6 +210,10 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 }
                 val curPkg = svc.getActivePackage().orEmpty()
                 if (curPkg.isNotBlank() && curPkg != startPkg) {
+                    if (curPkg.lowercase() in transientSystemPkgs) {
+                        kotlinx.coroutines.delay(1500L)
+                        continue
+                    }
                     MeeraDebugLog.log("SCREEN_OBSERVER", "App changed ($startPkg -> $curPkg); stopping observer")
                     break
                 }
@@ -211,25 +224,34 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     val diffFromBase = baselineGrid?.let { meanGridDiff(it, curGrid) } ?: 0f
                     val diffFromPrev = prevGrid?.let { meanGridDiff(it, curGrid) } ?: 0f
                     val sigChanged = curSig != baselineSig
-                    if (diffFromBase >= 8.5f || (sigChanged && diffFromBase >= 3.0f)) {
+                    val elapsedSec = (System.currentTimeMillis() - startAt) / 1000L
+                    val lowSig = curSig.lowercase()
+                    val hasReadyCue = (lowSig.contains("image created") || lowSig.contains("thumbnail generated") ||
+                        lowSig.contains("download") || (lowSig.contains("share") && !baselineSig.lowercase().contains("share"))) && elapsedSec >= 8L
+                    if (diffFromBase >= 6.0f || (sigChanged && diffFromBase >= 2.8f) || hasReadyCue) {
                         seenMajorChange = true
                     }
                     if (seenMajorChange) {
-                        if (diffFromPrev < 2.2f) stableAfterChange++ else stableAfterChange = 0
+                        if (diffFromPrev < 2.8f) stableAfterChange++ else stableAfterChange = 0
                     }
                     prevGrid = curGrid
-                    if (seenMajorChange && stableAfterChange >= 2) {
+                    val readyBySettle = seenMajorChange && stableAfterChange >= 2
+                    val readyByCue = hasReadyCue && diffFromPrev < 3.5f
+                    if (readyBySettle || readyByCue) {
                         val jpg = compressVisionJpeg(curBmp)
                         curBmp.recycle()
-                        MeeraDebugLog.log("SCREEN_OBSERVER", "Output settled on $startPkg (diffBase=${"%.1f".format(diffFromBase)}, jpg=${jpg.size / 1024}KB) -> waking Gemini Brain!")
+                        val freshEls = svc.readScreenElements(42)
+                        MeeraDebugLog.log("SCREEN_OBSERVER", "Output ready on $startPkg (elapsed=${elapsedSec}s, diffBase=${"%.1f".format(diffFromBase)}, cue=$readyByCue, jpg=${jpg.size / 1024}KB) -> waking Gemini Brain!")
                         if (active && live?.ready == true && st != VState.USER_SPEAKING) {
                             live?.sendVideoFrame(jpg)
                             kotlinx.coroutines.delay(220L)
                             live?.sendClientText(
-                                "[PROACTIVE_SCREEN_READY]: The screen in '$startPkg' has finished updating and visually settled while watching for: '$goal'. " +
+                                "[PROACTIVE_SCREEN_READY]: The screen in '$startPkg' has finished updating while watching for: '$goal'.\n" +
+                                    "FRESH SCREEN ELEMENTS:\n$freshEls\n\n" +
                                     "LOOK at the fresh screenshot I just sent! " +
-                                    "1) If the generated image/logo/result is now visible, IMMEDIATELY proceed with the next required step silently (for generated AI images/logos, tap the image -> tap Download/Save ONCE -> then post/return to Meera dashboard as appropriate) and speak ONCE when fully finished. " +
-                                    "2) If it is STILL visibly loading/generating, DO NOT speak or tap anything — just call `watch_screen_progress` again silently to keep waiting.",
+                                    "1) If any bottom popup menu (like Camera/Photos/Files) is blocking the image, press `screen_action(action_type='back')` first to close it! " +
+                                    "2) If the generated image/logo is visible, tap the CENTER of the generated image (e.g. `tap_coordinates` on the image) -> in full-screen preview tap the Download/Save icon ONCE -> then proceed to WhatsApp Status/Send if requested, OR return to Meera Dashboard (`open_meera_dashboard`) and inform Rahul ONCE warmly. " +
+                                    "3) If it is STILL visibly generating/loading, DO NOT speak or tap anything — just call `watch_screen_progress` again silently.",
                                 turnComplete = true
                             )
                         }
@@ -237,7 +259,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     }
                     curBmp.recycle()
                 }
-                kotlinx.coroutines.delay(3200L)
+                kotlinx.coroutines.delay(3000L)
             }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
@@ -1709,7 +1731,8 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         val isRichInfoTool = name in setOf("live_web_search", "live_browse_web", "show_concept_board", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
                         val suffix = when {
                             isScreenActionTool -> "\n[SILENT_STEP: Perform the next screen action silently without narrating taps or repeating anything you already told Rahul.]"
-                            isSilentBookkeeping || name == "watch_screen_progress" -> "\n[SILENT_BOOKKEEPING: Internal step saved. Do NOT speak or repeat your previous sentence unless you have not acknowledged Rahul yet.]"
+                            name == "watch_screen_progress" -> "\n[OBSERVER_ACTIVE: Screen observer is watching silently. If you have not told Rahul yet, say ONE warm natural sentence like 'प्रॉम्प्ट भेज दिया है, इमेज बन रही है — तैयार होते ही खुद डाउनलोड कर लूँगी!', otherwise wait silently.]"
+                        isSilentBookkeeping -> "\n[SILENT_BOOKKEEPING: Internal step saved. Continue silently without repeating.]"
                             isRichInfoTool -> "\n[FULL_COMPANION_DELIVERY: Naturally speak the COMPLETE summary clearly in 3-5 warm Hinglish sentences without cutting off early. Remember ALL item/card details in the tool output so if Rahul asks follow-up details about any item, explain thoroughly from this data without re-searching.]"
                             else -> "\n[SPEAK_ONCE: Reply calmly in ONE crisp sentence ONLY if you did not already confirm this action; NEVER repeat.]"
                         }
@@ -1718,24 +1741,23 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     }
                     val nowDone = System.currentTimeMillis()
                     val hardMuteTools = setOf(
-                        "set_mission_plan", "finish_mission", "mark_step_done", "open_meera_dashboard",
-                        "save_pending_proposal", "clear_pending_proposal", "save_context_graph_relation",
-                        "save_learning_progress", "watch_screen_progress"
+                        "finish_mission", "open_meera_dashboard",
+                        "save_pending_proposal", "clear_pending_proposal", "save_context_graph_relation"
                     )
-                    val spokeRecently = aiBuf.length > 12 || (nowDone - lastAiSpokeAt) < 18000L
+                    val spokeRecently = aiBuf.length > 18 || (nowDone - lastAiSpokeAt) < 15000L
                     val hasDashboard = calls.any { it.second == "open_meera_dashboard" }
                     val repeatDashboard = hasDashboard && (nowDone - lastDashboardReturnAt) < 12000L
                     val hasFinish = calls.any { it.second == "finish_mission" }
-                    val onlyBookkeeping = calls.isNotEmpty() && calls.all { it.second in hardMuteTools }
+                    val onlyHardMute = calls.isNotEmpty() && calls.all { it.second in hardMuteTools }
                     if (hasDashboard) lastDashboardReturnAt = nowDone
-                    if (repeatDashboard || (spokeRecently && (hasFinish || onlyBookkeeping))) {
+                    if (st != VState.ASSISTANT_SPEAKING && (repeatDashboard || (spokeRecently && (hasFinish || onlyHardMute)))) {
                         dropAudio = true
-                        suppressModelReplyUntil = nowDone + 4500L
+                        suppressModelReplyUntil = nowDone + 3500L
                     }
                     val richBargeSet = setOf("live_web_search", "live_browse_web", "show_concept_board", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
                     val hasRichInfoBarge = calls.any { it.second in richBargeSet }
-                    toolResponseGraceUntil = nowDone + if (hasRichInfoBarge) 900L else 1800L
-                    toolConfirmProtectUntil = nowDone + if (hasRichInfoBarge) 1200L else 6500L
+                    toolResponseGraceUntil = nowDone + 900L
+                    toolConfirmProtectUntil = nowDone + if (hasRichInfoBarge) 1100L else 1600L
                     live?.sendToolResponses(batchedResponses)
                 } finally {
                     if (calls.none { it.second == "create_or_edit_file" }) liveProgressNudgeJob?.cancel()
@@ -1801,27 +1823,27 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     val isRichInfoTool = name in setOf("live_web_search", "live_browse_web", "show_concept_board", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
                     val suffix = when {
                         isScreenActionTool -> "\n[SILENT_STEP: Perform the next screen action silently without narrating taps or repeating anything you already told Rahul.]"
-                        isSilentBookkeeping || name == "watch_screen_progress" -> "\n[SILENT_BOOKKEEPING: Internal step saved. Do NOT speak or repeat your previous sentence unless you have not acknowledged Rahul yet.]"
+                        name == "watch_screen_progress" -> "\n[OBSERVER_ACTIVE: Screen observer is watching silently. If you have not told Rahul yet, say ONE warm natural sentence like 'प्रॉम्प्ट भेज दिया है, इमेज बन रही है — तैयार होते ही खुद डाउनलोड कर लूँगी!', otherwise wait silently.]"
+                        isSilentBookkeeping -> "\n[SILENT_BOOKKEEPING: Internal step saved. Continue silently without repeating.]"
                         isRichInfoTool -> "\n[FULL_COMPANION_DELIVERY: Naturally speak the COMPLETE summary clearly in 3-5 warm Hinglish sentences without cutting off early. Remember ALL item/card details in the tool output so if Rahul asks follow-up details about any item, explain thoroughly from this data without re-searching.]"
                         else -> "\n[SPEAK_ONCE: Confirm briefly in ONE crisp sentence ONLY if not already spoken; NEVER repeat.]"
                     }
                     val payload = baseData + visionHint + suffix
                     val nowDone = System.currentTimeMillis()
                     val hardMuteTools = setOf(
-                        "set_mission_plan", "finish_mission", "mark_step_done", "open_meera_dashboard",
-                        "save_pending_proposal", "clear_pending_proposal", "save_context_graph_relation",
-                        "save_learning_progress", "watch_screen_progress"
+                        "finish_mission", "open_meera_dashboard",
+                        "save_pending_proposal", "clear_pending_proposal", "save_context_graph_relation"
                     )
-                    val spokeRecently = aiBuf.length > 12 || (nowDone - lastAiSpokeAt) < 18000L
+                    val spokeRecently = aiBuf.length > 18 || (nowDone - lastAiSpokeAt) < 15000L
                     val repeatDashboard = name == "open_meera_dashboard" && (nowDone - lastDashboardReturnAt) < 12000L
                     if (name == "open_meera_dashboard") lastDashboardReturnAt = nowDone
-                    if (repeatDashboard || (spokeRecently && name in hardMuteTools)) {
+                    if (st != VState.ASSISTANT_SPEAKING && (repeatDashboard || (spokeRecently && name in hardMuteTools))) {
                         dropAudio = true
-                        suppressModelReplyUntil = nowDone + 4500L
+                        suppressModelReplyUntil = nowDone + 3500L
                     }
                     val isRichBarge = name in setOf("live_web_search", "live_browse_web", "show_concept_board", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
-                    toolResponseGraceUntil = nowDone + if (isRichBarge) 900L else 1800L
-                    toolConfirmProtectUntil = nowDone + if (isRichBarge) 1200L else 6500L
+                    toolResponseGraceUntil = nowDone + 900L
+                    toolConfirmProtectUntil = nowDone + if (isRichBarge) 1100L else 1600L
                     live?.sendToolResponse(id, name, payload)
                 } finally {
                     activeToolsInFlight.decrementAndGet()

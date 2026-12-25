@@ -242,6 +242,8 @@ class MeeraAccessibilityService : AccessibilityService() {
 
     private val lastElements = CopyOnWriteArrayList<ScreenElement>()
 
+    fun clearCachedElements() { lastElements.clear() }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -464,7 +466,7 @@ class MeeraAccessibilityService : AccessibilityService() {
 
     /** Tap an element by its #id (with TopNavBack anti-ping-pong lock & native node click priority) */
     fun tapElementById(id: Int): Boolean {
-        if (lastElements.isEmpty()) readScreenElements()
+        if (lastElements.isEmpty()) return false
         val el = lastElements.find { it.id == id } ?: return false
         val lowLabel = el.label.lowercase()
         val isBackZone = el.kind == "TopNavBack" ||

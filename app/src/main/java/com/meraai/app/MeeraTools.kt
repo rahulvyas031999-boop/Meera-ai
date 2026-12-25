@@ -1259,7 +1259,7 @@ object MeeraTools {
                             "SENT_VERIFIED" -> return ToolExecutionResult(
                                 true, name,
                                 "टाइप करके भेज दिया है।",
-                                "VERIFIED_SUCCESS: Typed and ALREADY SUBMITTED '$target' (input box cleared). DO NOT tap Send again! If this starts image/logo/output generation, immediately call watch_screen_progress."
+                                run { svc.clearCachedElements(); "VERIFIED_SUCCESS: Typed and ALREADY SUBMITTED '$target' (input box cleared & stale #ids flushed). DO NOT tap Send or any old #id! If this starts image/logo/output generation, immediately call watch_screen_progress and tell Rahul warmly in 1 sentence." }
                             )
                             "TYPED_ONLY" -> return ToolExecutionResult(
                                 true, name,
