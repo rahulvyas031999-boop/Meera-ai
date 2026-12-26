@@ -485,7 +485,7 @@ class MeeraAccessibilityService : AccessibilityService() {
         if (el.kind == "OverlayClose" && !el.bounds.isEmpty) {
             return tapCoordinates(el.bounds.exactCenterX(), el.bounds.exactCenterY())
         }
-        if (!lowLabel.startsWith("icon:") && lowLabel != "clickable_area" && !isBackZone) {
+        if (!lowLabel.startsWith("icon:") && lowLabel != "clickable_area" && el.kind != "ImageCard" && el.kind != "PhotoTile" && !isBackZone) {
             val root = rootInActiveWindow
             val matchedNode = if (root != null) {
                 findExactNode(root, el.label, requireClickable = true)
@@ -581,10 +581,34 @@ class MeeraAccessibilityService : AccessibilityService() {
 
     fun tapCoordinates(x: Float, y: Float): Boolean {
         if (isPaymentAppActive()) return false
-        showTapRing(x, y)
         val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0, 95)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        val stroke = GestureDescription.StrokeDescription(path, 0, 115)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val isMain = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        if (isMain) {
+            val ok = dispatchGesture(gesture, null, null)
+            if (ok) tapRingHandler.postDelayed({ showTapRing(x, y) }, 130L)
+            return ok
+        }
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val gestureCompleted = java.util.concurrent.atomic.AtomicBoolean(false)
+        val queued = dispatchGesture(
+            gesture,
+            object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    gestureCompleted.set(true); latch.countDown()
+                }
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    gestureCompleted.set(false); latch.countDown()
+                }
+            },
+            null
+        )
+        if (!queued) return false
+        try { latch.await(450L, java.util.concurrent.TimeUnit.MILLISECONDS) } catch (_: Exception) {}
+        val ok = gestureCompleted.get()
+        if (ok) showTapRing(x, y)
+        return ok
     }
 
     fun swipeCoordinates(startX: Float, startY: Float, endX: Float, endY: Float, durationMs: Long = 260L): Boolean {
@@ -1266,8 +1290,10 @@ class MeeraAccessibilityService : AccessibilityService() {
                     cur = cur.parent
                     continue
                 }
-                if (!r.isEmpty) showTapRing(r.exactCenterX(), r.exactCenterY())
-                if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    if (!r.isEmpty) showTapRing(r.exactCenterX(), r.exactCenterY())
+                    return true
+                }
             }
             cur = cur.parent
         }

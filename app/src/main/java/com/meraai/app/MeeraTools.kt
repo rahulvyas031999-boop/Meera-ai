@@ -1163,10 +1163,14 @@ object MeeraTools {
                 val x = args.optDouble("x", -1.0).toFloat(); val y = args.optDouble("y", -1.0).toFloat()
                 val svcCoord = MeeraAccessibilityService.instance
                 enforceSelfAppGuard(ctx, svcCoord, "tap_coordinates($x,$y)")?.let { return it }
-                if (x < 0 || y < 0) ToolExecutionResult(true, name, "Sahi coordinates batao.", "ERROR")
-                else {
+                val dm = ctx.resources.displayMetrics
+                if (x < 0f || y < 0f || x > dm.widthPixels || y > dm.heightPixels) {
+                    ToolExecutionResult(true, name, "Sahi coordinates batao.", "ERROR: Coordinates ($x,$y) out of screen ${dm.widthPixels}x${dm.heightPixels}.")
+                } else if (y < 72f) {
+                    ToolExecutionResult(true, name, "", "BLOCKED_STATUS_BAR_TAP: ($x, $y) is inside Android Status Bar (clock/battery, y < 72px; screen is ${dm.widthPixels}x${dm.heightPixels}px). Use tap_element(#id) instead!")
+                } else {
                     val ok = svcCoord?.tapCoordinates(x, y) == true
-                    ToolExecutionResult(true, name, if (ok) "($x, $y) par tap kar diya." else "Tap fail hua.", if (ok) "VERIFIED_SUCCESS: Tapped at $x, $y" else "FAILED")
+                    ToolExecutionResult(true, name, if (ok) "($x, $y) par tap kar diya." else "Tap fail hua.", if (ok) "VERIFIED_SUCCESS: Tapped at $x, $y" else "FAILED: Gesture tap at ($x, $y) was cancelled or did not complete.")
                 }
             }
             "open_app" -> {
@@ -1295,6 +1299,16 @@ object MeeraTools {
                                 "स्क्रीन पर टाइप करने का बॉक्स नहीं मिला।",
                                 "FAILED: type ($target) — No active editable input box found. Tap the comment/message input field first."
                             )
+                        }
+                    }
+                    if (act == "paste" && target.isNotBlank() && !target.equals("send", ignoreCase = true)) {
+                        return when (svc.inputTextDetailed(target, autoSend = true)) {
+                            "SENT_VERIFIED" -> {
+                                svc.clearCachedElements()
+                                ToolExecutionResult(true, name, "टाइप करके भेज दिया है।", "VERIFIED_SUCCESS: Typed and ALREADY SUBMITTED '$target' (input box cleared & stale #ids flushed). DO NOT tap Send or any old #id!")
+                            }
+                            "TYPED_ONLY" -> ToolExecutionResult(true, name, "टेक्स्ट टाइप हो गया है।", "PARTIAL_TYPED_NOT_SENT: Typed text into input box; tap Send icon once now.")
+                            else -> ToolExecutionResult(true, name, "टाइप करने का बॉक्स नहीं मिला।", "FAILED: No active editable input box found. Tap the input field first.")
                         }
                     }
                     val ok = when (act) {
@@ -4067,7 +4081,11 @@ object MeeraMission {
                 unchanged -> "SCREEN_UNCHANGED (the tap had no effect on screen)"
                 else -> "ACTION_FAILED"
             }
-            return "\n[SELF-REFLECTION MONITOR: ⚠️ $reason (stuckCount=$stuckCount). PERMANENTLY BLACKLISTED ON THIS SCREEN: ${failedTargets.toList().takeLast(5).joinToString(", ")}. DO NOT tap them again! Instead: 1) Call screen_action(scroll_down) if looking for an option in a list, OR 2) Call navigate_to_app_home if you need to go back to the app's main dashboard!]"
+            return if (stuckCount >= 2) {
+                "\n[STOP_BLIND_TAPS: ⚠️ $reason (stuckCount=$stuckCount). STOP tapping blindly! Do NOT keep trying random #ids or coordinates. Either pick ONE clearly named button visible below, OR stop immediately and calmly ask Rahul for guidance.]"
+            } else {
+                "\n[SELF-REFLECTION: ⚠️ $reason. Avoid repeating ${failedTargets.toList().takeLast(3).joinToString(", ")}.]"
+            }
         } else {
             if (isTapOrAction || toolName == "open_app" || toolName == "recover_stuck_step" || toolName == "navigate_to_app_home") {
                 stuckCount = 0
