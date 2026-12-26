@@ -316,7 +316,7 @@ class MeeraAccessibilityService : AccessibilityService() {
     }
 
     /** Maya UN.java style: Read screen elements with #id numbers across active & floating windows */
-    fun readScreenElements(maxItems: Int = 200, updateCache: Boolean = true): String {
+    fun readScreenElements(maxItems: Int = 90, updateCache: Boolean = true): String {
         val roots = allInteractiveRoots()
         if (roots.isEmpty()) return ""
         val pkg = roots.first().packageName?.toString().orEmpty()
@@ -353,12 +353,13 @@ class MeeraAccessibilityService : AccessibilityService() {
 
     /** Bina text wali badi image (jaise ChatGPT ki banayi image, full-screen background ko chhodkar) */
     private fun isBigImage(node: AccessibilityNodeInfo): Boolean {
-        if (node.childCount > 0) return false
+        if (node.childCount > 4) return false
         val r = Rect()
         node.getBoundsInScreen(r)
         val dm = resources.displayMetrics
-        val notFullScreen = r.height() < (dm.heightPixels * 0.85).toInt()
-        return r.width() >= 240 && r.height() >= 240 && notFullScreen
+        val notFullScreen = r.height() < (dm.heightPixels * 0.82).toInt()
+        val inContentZone = r.centerY() in 180..(dm.heightPixels - 140)
+        return r.width() >= 220 && r.height() >= 220 && notFullScreen && inContentZone
     }
 
     /** Recognizes Gallery/Album/Photos grid thumbnails (110px+ tiles) so Meera can see and tap every tile in a row */
@@ -411,15 +412,17 @@ class MeeraAccessibilityService : AccessibilityService() {
             val rect = Rect()
             node.getBoundsInScreen(rect)
             val isTile = isPhotoGridTile(node, rect, resId, pkg)
+            val bigImg = !isTile && t.isBlank() && isBigImage(node)
             val label = when {
                 t.isNotBlank() && d.isNotBlank() && !t.equals(d, true) -> "$t ($d)"
                 t.isNotBlank() -> t
                 d.isNotBlank() -> d
                 hint.isNotBlank() -> hint
                 isTile -> if (resId.isNotBlank()) "photo_tile:$resId" else "photo_tile"
+                bigImg -> "image_card"
                 node.isClickable && resId.isNotBlank() -> "icon:$resId"
                 node.isClickable -> "clickable_area"
-                else -> if (isBigImage(node)) "image(no text)" else ""
+                else -> ""
             }
             if (label.length in 1..180) {
                 val lowLbl = label.lowercase()
@@ -436,7 +439,7 @@ class MeeraAccessibilityService : AccessibilityService() {
                 )
                 val kind = when {
                     isTile && t.isBlank() -> "PhotoTile"
-                    label == "image(no text)" -> "Image"
+                    bigImg || label == "image_card" -> "ImageCard"
                     node.isEditable -> "Input"
                     isOverlayCloseBtn -> "OverlayClose"
                     isMenuDots(label, resId) -> "MenuIcon"

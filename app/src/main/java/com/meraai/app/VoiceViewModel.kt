@@ -159,13 +159,13 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
         val sw = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
             bmp.config == android.graphics.Bitmap.Config.HARDWARE
         ) bmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false) else bmp
-        val maxW = 440
+        val maxW = 360
         val target = if (sw.width > maxW) {
             val h = (sw.height * maxW / sw.width).coerceAtLeast(1)
             android.graphics.Bitmap.createScaledBitmap(sw, maxW, h, true)
         } else sw
         val bos = java.io.ByteArrayOutputStream()
-        target.compress(android.graphics.Bitmap.CompressFormat.JPEG, 56, bos)
+        target.compress(android.graphics.Bitmap.CompressFormat.JPEG, 48, bos)
         if (target !== sw) target.recycle()
         if (sw !== bmp) sw.recycle()
         return bos.toByteArray()
@@ -1568,6 +1568,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
             dropAudio = false
             suppressModelReplyUntil = 0L
             if (newUserTurn) {
+                MeeraMission.expireIfStale(120_000L)
                 userBuf.clear(); aiBuf.clear(); lastAiSpokeAt = 0L
                 promiseEnforcedThisTurn = false
                 newUserTurn = false
@@ -1616,12 +1617,9 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                 "claude", "bard", "gemini", "instagram", "pinterest", "snapchat", "canva", "pixellab"
             )
             val isVisualApp = visualAppKeywords.any { pkg.contains(it) }
-            val hasVisualElements = toolOutput.contains("[PhotoTile]") || toolOutput.contains("[Image]")
-            val isProactiveTool = toolName in setOf(
-                "open_app", "read_screen", "tap_element", "screen_action",
-                "find_or_show_device_photo", "navigate_to_app_home"
-            )
-            val isProactive = !isStuck && isProactiveTool && (isVisualApp || hasVisualElements)
+            val hasVisualElements = toolOutput.contains("[PhotoTile]") || toolOutput.contains("[ImageCard]") || toolOutput.contains("[Image]")
+            val isProactiveTool = toolName in setOf("open_app", "read_screen", "find_or_show_device_photo")
+            val isProactive = !isStuck && ((isProactiveTool && (isVisualApp || hasVisualElements)) || (toolName == "tap_element" && hasVisualElements))
             if (!isStuck && !isProactive) return ""
 
             val now = System.currentTimeMillis()
@@ -1644,7 +1642,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     }
                 } ?: return ""
                 try {
-                    val maxDim = 560
+                    val maxDim = 420
                     val scale = minOf(1f, maxDim.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
                     val targetW = (bmp.width * scale).toInt().coerceAtLeast(1)
                     val targetH = (bmp.height * scale).toInt().coerceAtLeast(1)
@@ -1652,7 +1650,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                         android.graphics.Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
                     } else bmp
                     val bos = java.io.ByteArrayOutputStream()
-                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 62, bos)
+                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 50, bos)
                     if (scaled !== bmp) scaled.recycle()
                     val jpg = bos.toByteArray()
                     if (jpg.isNotEmpty() && live?.ready == true) {
@@ -1724,13 +1722,13 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                             trySendLiveVisionFrame(name, baseData)
                         } else ""
                         val visionHint = when (visionMode) {
-                            "STUCK" -> "\n[LIVE_VISION_FRAME_ATTACHED: A live screenshot of the current screen was just sent to your visual stream because the last step got stuck. Look at the visual layout to spot the exact Search bar, Share/Download icon, or button and tap the right #id or coordinates now.]"
+                            "STUCK" -> "\n[LIVE_VISION_FRAME_ATTACHED: A live screenshot was just sent because the last step got stuck. Look at the layout to spot the exact target button or [ImageCard] and prefer tap_element(#id) over tap_coordinates.]"
                             "PROACTIVE" -> "\n[LIVE_VISION_ATTACHED: A fresh live screenshot of the current visual screen was just sent to your visual stream. LOOK directly at the actual screen image (photos, albums, tabs, icons) before tapping or answering Rahul!]"
                             else -> ""
                         }
                         val isRichInfoTool = name in setOf("live_web_search", "live_browse_web", "show_concept_board", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
                         val suffix = when {
-                            isScreenActionTool -> "\n[SILENT_STEP: Perform the next screen action silently without narrating taps or repeating anything you already told Rahul.]"
+                            isScreenActionTool -> if (MeeraMission.hasActiveMission()) "\n[SILENT_STEP: Active mission in progress — perform the next step silently without narrating taps.]" else "\n[ATOMIC_DONE: Single-step action complete (no active mission). If Rahul only asked for this 1 action, STOP right now and confirm briefly — NEVER perform unrequested extra steps like downloading!]"
                             name == "watch_screen_progress" -> "\n[OBSERVER_ACTIVE: Screen observer is watching silently. If you have not told Rahul yet, say ONE warm natural sentence like 'प्रॉम्प्ट भेज दिया है, इमेज बन रही है — तैयार होते ही खुद डाउनलोड कर लूँगी!', otherwise wait silently.]"
                         isSilentBookkeeping -> "\n[SILENT_BOOKKEEPING: Internal step saved. Continue silently without repeating.]"
                             isRichInfoTool -> "\n[FULL_COMPANION_DELIVERY: Naturally speak the COMPLETE summary clearly in 3-5 warm Hinglish sentences without cutting off early. Remember ALL item/card details in the tool output so if Rahul asks follow-up details about any item, explain thoroughly from this data without re-searching.]"
@@ -1822,7 +1820,7 @@ class VoiceViewModel(private val appCtx: Application) : AndroidViewModel(appCtx)
                     }
                     val isRichInfoTool = name in setOf("live_web_search", "live_browse_web", "show_concept_board", "get_daily_briefing", "read_notifications", "analyze_shared_file", "look_through_camera")
                     val suffix = when {
-                        isScreenActionTool -> "\n[SILENT_STEP: Perform the next screen action silently without narrating taps or repeating anything you already told Rahul.]"
+                        isScreenActionTool -> if (MeeraMission.hasActiveMission()) "\n[SILENT_STEP: Active mission in progress — perform the next step silently without narrating taps.]" else "\n[ATOMIC_DONE: Single-step action complete (no active mission). If Rahul only asked for this 1 action, STOP right now and confirm briefly — NEVER perform unrequested extra steps like downloading!]"
                         name == "watch_screen_progress" -> "\n[OBSERVER_ACTIVE: Screen observer is watching silently. If you have not told Rahul yet, say ONE warm natural sentence like 'प्रॉम्प्ट भेज दिया है, इमेज बन रही है — तैयार होते ही खुद डाउनलोड कर लूँगी!', otherwise wait silently.]"
                         isSilentBookkeeping -> "\n[SILENT_BOOKKEEPING: Internal step saved. Continue silently without repeating.]"
                         isRichInfoTool -> "\n[FULL_COMPANION_DELIVERY: Naturally speak the COMPLETE summary clearly in 3-5 warm Hinglish sentences without cutting off early. Remember ALL item/card details in the tool output so if Rahul asks follow-up details about any item, explain thoroughly from this data without re-searching.]"

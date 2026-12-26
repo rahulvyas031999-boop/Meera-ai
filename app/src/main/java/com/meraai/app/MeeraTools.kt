@@ -178,7 +178,7 @@ object MeeraTools {
         val funcs = JSONArray()
 
         funcs.put(
-            JSONObject().put("name", "open_meera_dashboard").put("description", "Open your OWN app (Meera AI Dashboard). Use ONLY when the user explicitly asks you to come back to your own app or dashboard. NEVER call it by yourself after a task.").put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
+            JSONObject().put("name", "open_meera_dashboard").put("description", "Return to Meera AI Dashboard. Call when Rahul asks to come back OR right after completing a Do-&-Return action mission (sending WhatsApp/files, posting Status, downloading AI images). Do NOT call after Open-&-Stay tasks like playing YouTube or Maps.").put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject()))
         )
         funcs.put(
             JSONObject().put("name", "look_at_screen_visually").put("description", "Look at the screen image. Use if text parsing fails (e.g., hidden buttons, images).").put("parameters", JSONObject().put("type", "OBJECT").put("properties", JSONObject().put("question", JSONObject().put("type", "STRING"))))
@@ -368,9 +368,11 @@ object MeeraTools {
         funcs.put(
             JSONObject()
                 .put("name", "finish_mission")
-                .put("description", "Clear the checklist when all steps are finished or the user cancels the task.")
+                .put("description", "Finish the active mission checklist and choose whether to return to Meera Dashboard (post_action='return_to_meera' for completed actions like Download/Status/Message) or stay in the current app (post_action='stay_in_app' for YouTube/Maps/viewing).")
                 .put("parameters", JSONObject().put("type", "OBJECT")
-                    .put("properties", JSONObject().put("note", JSONObject().put("type", "STRING").put("description", "Optional short note"))))
+                    .put("properties", JSONObject()
+                        .put("note", JSONObject().put("type", "STRING").put("description", "Optional short completion note"))
+                        .put("post_action", JSONObject().put("type", "STRING").put("description", "'return_to_meera' (for completed Do-&-Return tasks) or 'stay_in_app' (for YouTube/Maps/live viewing)"))))
         )
         funcs.put(
             JSONObject()
@@ -1045,22 +1047,44 @@ object MeeraTools {
     )
 
     /** Action ke baad nayi screen padhkar Self-Reflection report aur mission status jodo */
+    private fun returnToMeeraDashboardQuick(ctx: Context, delayMs: Long = 0L) {
+        try {
+            if (delayMs > 0L) Thread.sleep(delayMs)
+            MeeraMission.clearExpectedExternalPkg()
+            val intent = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName) ?: return
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            ctx.startActivity(intent)
+        } catch (_: Exception) {}
+    }
+
     private fun withScreenState(name: String, beforeSig: String, targetDesc: String, res: ToolExecutionResult): ToolExecutionResult {
         if (name !in SCREEN_AFTER_TOOLS || !res.executed) return res
         val svc = MeeraAccessibilityService.instance ?: return res
         return try {
-            if (name == "open_app" || name == "play_or_search" || name == "youtube_search_and_play") Thread.sleep(1500)
-            svc.waitForScreenSettle(1500L)
+            if (name == "open_app" || name == "play_or_search" || name == "youtube_search_and_play") Thread.sleep(320)
+            svc.waitForScreenSettle(800L)
             val afterSig = svc.getScreenSignature()
             val reflectionNote = MeeraMission.recordScreenTransition(name, targetDesc, beforeSig, afterSig, res.rawDataForAi)
-            val screen = svc.readScreenElements(200)
+            val screen = svc.readScreenElements(85)
             if (screen.isBlank()) res
-            else res.copy(
-                rawDataForAi = res.rawDataForAi +
-                    reflectionNote +
-                    "\nNEW SCREEN AFTER ACTION:\n" + screen +
-                    "\nIf the user's overall task is NOT finished yet, immediately call the next tool (prefer tap_element with the #id). Stay COMPLETELY SILENT during taps unless Rahul explicitly asked for live commentary/exploration (in which case give at most 1 brief non-repeating observation per new screen, NEVER repeating the same tab/element twice)." + MeeraMission.extraContext(svc.getActivePackage())
-            )
+            else {
+                val curPkg = svc.getActivePackage()
+                val expPkg = MeeraMission.getExpectedExternalPkg()
+                val unexpectedSheet = expPkg.isNotBlank() && !expPkg.contains("whatsapp") &&
+                    (curPkg == "android" || curPkg.lowercase().contains("chooser") || curPkg.lowercase().contains("resolver"))
+                val sheetAlert = if (unexpectedSheet) "\n[ALERT_UNEXPECTED_SHARE_SHEET: Android System Share Sheet opened unexpectedly instead of image preview/Download! Immediately press screen_action(action_type='back'), then tap the [ImageCard] #id!]" else ""
+                val scopeFooter = if (MeeraMission.hasActiveMission()) {
+                    "\nIf the active mission is NOT finished yet, immediately call the next tool silently (prefer tap_element with #id on [ImageCard] or named buttons)."
+                } else {
+                    "\n[SINGLE_STEP_SCOPE: No active multi-step mission. If Rahul only asked for this 1 tap/action, STOP right now and confirm briefly — do NOT do unrequested extra steps like downloading!]"
+                }
+                res.copy(
+                    rawDataForAi = res.rawDataForAi +
+                        reflectionNote + sheetAlert +
+                        "\nNEW SCREEN AFTER ACTION:\n" + screen +
+                        scopeFooter + MeeraMission.extraContext(curPkg, screen)
+                )
+            }
         } catch (_: Exception) { res }
     }
 
@@ -1371,8 +1395,14 @@ object MeeraTools {
                         "BLOCKED_UNSENT_DRAFT: Text is STILL sitting unsent inside an active input box on screen! Do NOT finish yet—tap the Send/Post icon next to the input box, verify the box clears, and then call finish_mission."
                     )
                 } else {
+                    val postAction = args.optString("post_action", "").trim().lowercase()
                     MeeraMission.clear(ctx)
-                    ToolExecutionResult(true, name, "", "VERIFIED_SUCCESS: Mission completed and clean trace saved.")
+                    if (postAction == "return_to_meera" || postAction == "return") {
+                        returnToMeeraDashboardQuick(ctx, 250L)
+                        ToolExecutionResult(true, name, "", "VERIFIED_SUCCESS: Mission completed and returned cleanly to Meera Dashboard.")
+                    } else {
+                        ToolExecutionResult(true, name, "", "VERIFIED_SUCCESS: Mission completed and clean trace saved.")
+                    }
                 }
             }
             "save_custom_workflow" -> {
@@ -2399,11 +2429,11 @@ object MeeraTools {
         // बैकग्राउंड थ्रेड (UI Worker / Live Tool): Vivo बैकग्राउंड लॉन्च ब्लॉक होने पर वेरीफाई व रीट्राई करें
         if (beforePkg == ownPkg) {
             var curPkg = ownPkg
-            for (i in 1..4) {
-                try { Thread.sleep(400) } catch (_: Exception) {}
+            for (i in 1..10) {
+                try { Thread.sleep(150) } catch (_: Exception) {}
                 curPkg = svc.getActivePackage().orEmpty()
                 if (curPkg.isNotBlank() && curPkg != ownPkg) {
-                    MeeraDebugLog.log("OPEN_APP", "VERIFIED foreground app=$curPkg (${i * 400}ms)")
+                    MeeraDebugLog.log("OPEN_APP", "VERIFIED foreground app=$curPkg (${i * 150}ms)")
                     return true
                 }
             }
@@ -3271,10 +3301,11 @@ object MeeraTools {
                         if (onStatusEditor) {
                             val sentFinal = svc.clickWhatsAppSendButton() || svc.clickByText("Send") || svc.clickByText("भेजें")
                             if (sentFinal) {
+                                returnToMeeraDashboardQuick(ctx, 1050L)
                                 return ToolExecutionResult(
                                     true, "post_whatsapp_status",
-                                    "मैंने WhatsApp पर $postedLabel स्टेटस में लगा दिया है!",
-                                    "VERIFIED_SUCCESS: Strictly verified 'My status' and posted $postedLabel to WhatsApp Status."
+                                    "मैंने WhatsApp पर $postedLabel स्टेटस में लगा दिया है और वापस डैशबोर्ड पर आ गई हूँ!",
+                                    "VERIFIED_SUCCESS: Strictly verified 'My status', posted $postedLabel to WhatsApp Status, and returned cleanly to Meera Dashboard."
                                 )
                             }
                         }
@@ -3524,10 +3555,11 @@ object MeeraTools {
                                 !(finalScr.contains("cancel") && finalScr.contains("send"))
                             if (verifiedSent) {
                                 MeeraDebugLog.log("WA_FILE", "VERIFIED_2STAGE_WA_SEND: '$fileNamesLabel' -> '$cleanRec'")
+                                returnToMeeraDashboardQuick(ctx, 950L)
                                 return ToolExecutionResult(
                                     true, "send_file_on_whatsapp",
-                                    "हो गया! मैंने $fileNamesLabel को '$cleanRec' पर WhatsApp से भेज दिया है और कन्फर्म भी कर लिया है।",
-                                    "VERIFIED_SUCCESS: Verified 2-stage WhatsApp send of '$fileNamesLabel' to '$cleanRec'$missingNote."
+                                    "हो गया! मैंने $fileNamesLabel को '$cleanRec' पर WhatsApp से भेज दिया है और वापस आ गई हूँ।",
+                                    "VERIFIED_SUCCESS: Verified 2-stage WhatsApp send of '$fileNamesLabel' to '$cleanRec'$missingNote and returned cleanly to Meera Dashboard."
                                 )
                             }
                         }
@@ -3936,7 +3968,13 @@ object MeeraMission {
         return expectedExternalPkg
     }
 
-    private fun alive() = steps.isNotEmpty() && (System.currentTimeMillis() - updatedAt) < 30 * 60_000L
+    private fun alive() = steps.isNotEmpty() && (System.currentTimeMillis() - updatedAt) < 4 * 60_000L
+    @Synchronized fun hasActiveMission(): Boolean = alive()
+    @Synchronized fun expireIfStale(maxIdleMs: Long = 120_000L) {
+        if (steps.isNotEmpty() && (System.currentTimeMillis() - updatedAt) > maxIdleMs) {
+            steps.clear(); done.clear(); failedTargets.clear(); stuckCount = 0
+        }
+    }
 
     private fun tapKey(screenSig: String, id: Int, text: String): String {
         val shortSig = screenSig.hashCode().toString()
@@ -4109,11 +4147,12 @@ object MeeraMission {
         return sb.toString()
     }
 
-    @Synchronized fun extraContext(pkg: String): String {
+    @Synchronized fun extraContext(pkg: String, preReadScreen: String = ""): String {
         val sb = StringBuilder()
         val nowStr = java.text.SimpleDateFormat("EEE, dd MMM yyyy hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
-        val svcInst = MeeraAccessibilityService.instance
-        val hasInputOnScreen = svcInst?.readScreenElements(60, updateCache = false)?.contains("[Input]") == true
+        val hasInputOnScreen = if (preReadScreen.isNotBlank()) preReadScreen.contains("[Input]") else {
+            MeeraAccessibilityService.instance?.readScreenElements(45, updateCache = false)?.contains("[Input]") == true
+        }
         sb.append("\n[LIVE ENVIRONMENT: ActiveApp=$pkg | Time=$nowStr | InputBoxVisibleOnScreen=$hasInputOnScreen | DebugLogCopied=${MeeraDebugLog.lastCopiedText.isNotBlank()}]")
         val freshNotif = MeeraNotificationService.getFreshUnreadAlert()
         if (freshNotif.isNotEmpty()) sb.append(freshNotif)
